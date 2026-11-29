@@ -42,9 +42,9 @@ async function start() {
   }
   rt = createRuntime(ctx, { home })
   let seq = 0
-  const emit = (id, type, data) => {
+  const emit = (id, type, data, time) => {
     for (const listener of ctx.listeners.get('session/event') ?? []) {
-      if (listener.length >= 2) listener({ id }, { type, seq: ++seq, data })
+      if (listener.length >= 2) listener({ id }, { type, seq: ++seq, data, ...(time === undefined ? {} : { time }) })
     }
   }
   const ask = (sessionId, callId) => rt.teamTools.find(d => d.name === 'ask_user').execute(
@@ -71,6 +71,45 @@ test('a card asked in a hidden Bot-to-Bot turn keeps its call id, and closing it
   assert.equal(asked.question, 'Which name?')
   assert.equal(asked.callId, 'call-1')
   emit('writer', 'user/message', { content: text('Call it Scout'), source: { kind: 'user' } })
+  assert.equal((await questions()).writer, undefined)
+  assert.deepEqual(rt.state.closedCards, { writer: { 'call-1': 'replied' } })
+})
+
+// 2026-11-28: Steve's Telegram message was queued at 17:50:12 behind a scheduled turn,
+// the Bot asked its card at 17:53:28, and the same message was delivered at 17:53:50.
+// The delivery closed the card, so his tap 20 seconds later reached nothing.
+test('a user message queued before the card was asked does not close it when delivered', async (t) => {
+  const { emit, ask, questions, stop } = await start()
+  t.after(stop)
+  const message = { content: text('Are skill update cards reaching telegram?'), source: { kind: 'user', rpcId: 'im:telegram:c:1:5358' }, role: 'user', id: 'm-early' }
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [message] }, Date.now() - 196_000)
+  await ask('writer', 'call-1')
+  const askedAt = (await questions()).writer.askedAt
+  emit('writer', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  emit('writer', 'turn/start', { turn: 2 })
+  emit('writer', 'user/message', message, askedAt + 22_000)
+  assert.equal((await questions()).writer?.callId, 'call-1')
+  assert.equal(rt.state.closedCards?.writer?.['call-1'], undefined)
+
+  // A message queued after the card was asked still answers it.
+  const later = { content: text('Go with Scout'), source: { kind: 'user' }, role: 'user', id: 'm-later' }
+  emit('writer', 'agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [later] }, askedAt + 30_000)
+  emit('writer', 'user/message', later, askedAt + 40_000)
+  assert.equal((await questions()).writer, undefined)
+  assert.deepEqual(rt.state.closedCards, { writer: { 'call-1': 'replied' } })
+})
+
+test('a user message sent straight to an idle Bot after the card still closes it', async (t) => {
+  const { emit, ask, questions, stop } = await start()
+  t.after(stop)
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'user/message', { content: text('Help me name a Bot'), source: { kind: 'user' }, id: 'm1' })
+  await ask('writer', 'call-1')
+  const askedAt = (await questions()).writer.askedAt
+  emit('writer', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  emit('writer', 'turn/start', { turn: 2 })
+  emit('writer', 'user/message', { content: text('Scout'), source: { kind: 'user' }, id: 'm2' }, askedAt + 5_000)
   assert.equal((await questions()).writer, undefined)
   assert.deepEqual(rt.state.closedCards, { writer: { 'call-1': 'replied' } })
 })
