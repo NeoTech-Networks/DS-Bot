@@ -399,6 +399,11 @@ export function install(rt) {
   // late settlement notices from these stopped children must not wake the parent (#701).
   const stoppedSubagents = new Set()
   const stoppedSubagentParents = new Set()
+  // [2026-11-28 local] A user message queued behind a busy turn is logged once when it
+  // is queued and again when it is delivered. Message id → the time it was first queued,
+  // so a message sent before a card was asked does not close that card on delivery.
+  const firstQueued = new Map()
+  const FIRST_QUEUED_MAX = 500
   // Exchanges whose promise-only opening the group already got before the retry: the
   // retried turn counts it as shown, so a [PASS] there still hands the result back.
   const promisedOpenings = new Set()
@@ -1572,14 +1577,19 @@ export function install(rt) {
             rt.userWrote(own)
             rt.resetBotLoops?.(own)
           }
-          // Any user message answers or supersedes the open question card and view card.
+          // Any user message answers or supersedes the open question card and view card,
+          // unless the user sent it before the card was asked.
+          const messageId = event.data?.id
+          const sentAt = (messageId !== undefined ? firstQueued.get(messageId) : undefined) ?? event.time ?? Date.now()
+          if (messageId !== undefined) firstQueued.delete(messageId)
+          const sentAfter = card => !(typeof card?.askedAt === 'number' && sentAt < card.askedAt)
           let dropped = false
-          if (state.questions[id] !== undefined) {
+          if (state.questions[id] !== undefined && sentAfter(state.questions[id])) {
             rt.closeCard(id, state.questions[id], 'replied')
             delete state.questions[id]
             dropped = true
           }
-          if (state.views?.[id] !== undefined) {
+          if (state.views?.[id] !== undefined && sentAfter(state.views[id])) {
             rt.closeCard(id, state.views[id], 'replied')
             delete state.views[id]
             dropped = true
@@ -1589,6 +1599,11 @@ export function install(rt) {
         break
       }
       case 'agent/inbox/spliced':
+        for (const inserted of event.data?.inserted ?? []) {
+          if (inserted?.source?.kind !== 'user' || typeof inserted.id !== 'string' || firstQueued.has(inserted.id)) continue
+          firstQueued.set(inserted.id, event.time ?? Date.now())
+          while (firstQueued.size > FIRST_QUEUED_MAX) firstQueued.delete(firstQueued.keys().next().value)
+        }
         // A message the user sends to a group while its round runs joins that round.
         if (rt.roomOf(id)) rt.nudgeRoom?.(rt.roomOf(id).id)
         if (stoppedSubagentParents.has(id)) {

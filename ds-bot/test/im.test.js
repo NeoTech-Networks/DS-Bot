@@ -950,6 +950,49 @@ test('question card: buttons answer it, a stranger press is ignored, settled els
   assert.equal(s.fake.edited.length, 2)
 })
 
+// [2026-11-28 local] Writer has no IM connection: its card goes to the Main Bot's chat,
+// names Writer, and a press there answers Writer's own card.
+test('a card from a Bot no chat follows goes to the Main Bot chat and a press answers that Bot', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  s.rt.state.im.connections[conn.id].paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  await dm(s, 'u1', 'hi')
+  s.imTurn('a')
+  if (!s.rt.chatOwners.has('b')) s.rt.chatOwners.set('b', 'b')
+  s.fake.sent.length = 0
+  s.rt.state.questions.b = { id: 'qb', question: 'Ship the draft?', options: [{ label: 'yes' }, { label: 'no' }], askedAt: Date.now() }
+  await s.rt.save()
+  await s.flush()
+  const card = s.fake.sent.find(entry => entry.buttons !== undefined)
+  assert.ok(card, 'Writer card reached the Main Bot chat')
+  assert.equal(card.chat.key, 'dm-u1')
+  assert.match(card.text, /^Writer asks: /)
+  assert.match(card.text, /Ship the draft\?/)
+  await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:qb:0', messageId: card.messageId })
+  assert.equal(s.rt.state.questions.b, undefined, 'the press answered Writer')
+  assert.equal(s.agents.get('b')?.followed, 1)
+  assert.equal(s.agents.get('a')?.followed ?? 0, 0)
+})
+
+test('a group card never falls back to the Main Bot chat', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  s.rt.state.im.connections[conn.id].paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  await dm(s, 'u1', 'hi')
+  s.imTurn('a')
+  s.rt.groupOwners.set('room-b', { roomId: 'r1', botId: 'b' })
+  s.fake.sent.length = 0
+  s.rt.state.questions['room-b'] = { id: 'qr', question: 'Group pick?', options: [{ label: 'x' }], askedAt: Date.now() }
+  await s.rt.save()
+  await s.flush()
+  assert.equal(s.fake.sent.some(entry => /Group pick\?/.test(entry.text ?? '')), false)
+  s.rt.groupOwners.delete('room-b')
+})
+
 test('a settled card leaves the runtime file once its source is gone; an open one stays', async (t) => {
   const s = await start()
   t.after(s.stop)

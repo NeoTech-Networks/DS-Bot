@@ -1895,6 +1895,18 @@ export function install(rt) {
     }
   }
 
+  // [2026-11-28 local] A card from a Bot that no IM chat follows goes to the chats of the
+  // first Main Bot that has one, so it is not seen only in the app. The card text names
+  // the asking Bot, and a tap there answers that Bot's card. Groups keep their own chats.
+  const heardAnywhere = match => Object.values(connections()).some(conn => runners.has(conn.id) && listeners(conn, match).length > 0)
+  const fallbackBotId = () => (state.mainBotIds ?? []).find(id => rt.botOf(id) !== undefined && heardAnywhere({ botId: id }))
+  const botCardTargets = (conn, botId) => {
+    const own = listeners(conn, { botId })
+    if (own.length > 0 || heardAnywhere({ botId })) return own
+    const main = fallbackBotId()
+    return main === undefined || main === botId ? own : listeners(conn, { botId: main })
+  }
+
   const dispatchCards = async () => {
     if (rt.readOnly() !== undefined) return
     for (const conn of Object.values(connections())) {
@@ -1912,7 +1924,7 @@ export function install(rt) {
         // Session) gets the card, Steve's choice over origin-only cards.
         const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.question(question) : undefined
         flushHeld(botId)
-        const targets = owner !== undefined ? listeners(conn, { roomId: owner.roomId }) : listeners(conn, { botId })
+        const targets = owner !== undefined ? listeners(conn, { roomId: owner.roomId }) : botCardTargets(conn, botId)
         await sendCard(conn, cardKey, targets, cardText.question(bot.name, question), buttons, true)
       }
       // Approvals: one card per open approval id, resent to chats whose earlier send dropped.
@@ -1920,7 +1932,7 @@ export function install(rt) {
         const cardKey = `a:${entry.id}`
         const bot = rt.botOf(entry.botId)
         // [2026-11-17 local] Every chat following the Bot or group (see questions above).
-        const targets = entry.roomId !== undefined ? listeners(conn, { roomId: entry.roomId }) : listeners(conn, { botId: entry.botId })
+        const targets = entry.roomId !== undefined ? listeners(conn, { roomId: entry.roomId }) : botCardTargets(conn, entry.botId)
         const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.approval(entry.id) : undefined
         await sendCard(conn, cardKey, targets, cardText.approval(bot?.name ?? '?', entry), buttons, true)
       }
@@ -1944,7 +1956,7 @@ export function install(rt) {
         if (bot === undefined) continue
         // [2026-11-17 local] Steve's choice: a view card reaches every chat following the
         // Bot (or the group that owns this Session), not only the chat that started the turn.
-        const targets = owner !== undefined ? listeners(conn, { roomId: owner.roomId }) : listeners(conn, { botId })
+        const targets = owner !== undefined ? listeners(conn, { roomId: owner.roomId }) : botCardTargets(conn, botId)
         flushHeld(botId)
         const form = viewCardText({ title: view.title, view: view.view })
         const choices = view.issueDraft === undefined ? imViewChoices(view.view) : []
