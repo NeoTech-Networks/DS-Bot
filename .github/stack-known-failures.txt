@@ -8,7 +8,7 @@
 # blank line between Telegram paragraphs; hand-back pointer; card gate in Bot-to-Bot turns;
 # answeredBy on card answers; sidebar inside the Harness sidebar (no slide spring); fresh-part
 # guard; pre-step fixture artifact; IM form-card timing (the card arrives, after the assertion).
-# Provisional baseline from a local Windows run of the merge; replaced by the first Stack check run on Linux.
+# Baseline taken from Stack check run 46459523018 on PR #37 (merge of v0.4.3, abd613b66); every line classified against the classes above.
 lint :: src/host/im/index.js :: eslint(no-unused-vars) :: Variable 'approvalOrigin' is declared but never used.
 test/bot-messages.test.js :: a joined request crosses a part switch and is handed back in the new part
 test/bot-messages.test.js :: a request from a name with brackets keeps its body when replayed after the current work
@@ -26,6 +26,7 @@ test/context-amnesia.test.js :: noteAttempts keeps substantial truncated partial
 test/context-amnesia.test.js :: partLines flushes replies past page cap, askSteward scans past 2 pages on tool-heavy turns, and historyEntry keeps schedules
 test/context-pr2-local-agents.test.js :: Claude Code writes long system prompts to a temp file via --append-system-prompt-file and cleans up on exit
 test/context-pr2-local-agents.test.js :: D2: ACP, Codex, and Claude resume loss throw LOCAL_AGENT_SESSION_LOST (no silent replay) and parts.js switches with fallback=runtime-lost
+test/context-pr3-runtime.test.js :: L2: Codex and Claude receive instructions via their native channel without duplicating them in replay prompt, while ACP keeps prompt instructions
 test/context-pr4-pack.test.js :: D8 regressions: Claude rejected --fork-session retries once on fresh session with fallbackContext (never resuming parent); openTaskPart probes fork on demand and preserves parent inheritedSegments
 test/context-pr4-pack.test.js :: D8: versionSupportsFork, Codex thread/fork RPC + unsupported cache, and Claude --fork-session deferred fork
 test/external-approval-cwd.test.js :: a direct MCP approval call has no trusted runtime permission evidence
@@ -53,7 +54,6 @@ test/im.test.js :: IM-origin post_to_group routes group approval and final repor
 test/im.test.js :: Web, schedule, or goal input joining an ongoing group member drops the IM origin
 test/im.test.js :: Web, schedule, or goal input joining an ongoing group round drops the IM origin
 test/im.test.js :: Web-initiated dispatch return coalesced into an active IM DM turn drops origin so Web result never leaks to IM (#1836)
-test/im.test.js :: a form view stays a text card and a number goes to the Bot
 test/im.test.js :: drainRoomInbox classifies drained user messages through the IM origin state machine (cross-chat drop, unknown rpcId drop, IM claim, and Web report taint)
 test/im.test.js :: external post_to_group never leaks into an IM-bound group (idle reset, cross-chat active round, and late work isolation) (#1836, #1894)
 test/im.test.js :: group IM dispatch return blocks live late Web work, keeps multi-user IM group alive, and respects member non-IM turns (#1836, #1894)
