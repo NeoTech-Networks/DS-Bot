@@ -67,7 +67,6 @@ import { FOLDER_CSS } from './folder-menu.js'
 import { PERMISSION_CSS } from './permission-picker.js'
 import { USAGE_CSS } from './usage-page.js'
 import { SCHEDULE_CSS } from './schedules.js'
-import { OPERATOR_TASKS_CSS } from './operator-tasks.js'
 import { APPEARANCE_PAGE_CSS } from './appearance-page.js'
 import { SHORTCUTS_PAGE_CSS } from './shortcuts-page.js'
 import { registerPluginShortcuts } from './plugin-shortcuts.js'
@@ -1061,7 +1060,6 @@ export function apply(ctx) {
     [MODEL_CSS + FOLDER_CSS + PERMISSION_CSS + BOT_SETTINGS_CSS + BOT_MODELS_CSS + AGENT_CARDS_CSS + GROUP_SETTINGS_CSS + AVATAR_LIBRARY_CSS, 'models'],
     [USAGE_CSS, 'usage'],
     [SCHEDULE_CSS, 'schedules'],
-    [OPERATOR_TASKS_CSS, 'operator-tasks'],
     [APPEARANCE_PAGE_CSS, 'appearance-page'],
     [SHORTCUTS_PAGE_CSS, 'shortcuts-page'],
     [FEEDBACK_CSS, 'feedback'],

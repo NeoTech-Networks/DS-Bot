@@ -400,45 +400,6 @@ export function install(rt) {
     return bots
   }
 
-  // [local] Operator tasks (operator-tasks.js, turns.js). A job remembers where it came
-  // from in its work meta: the work it belongs to, else the turn its sender is running.
-  // The operator's ask rides along, so a Bot that took the job on still shows it after
-  // the turn that took it has ended. Both are fixed when the work opens.
-  function operatorOriginMeta(parent, fromBotId) {
-    const turn = fromBotId === undefined ? undefined : rt.operatorTurnOf?.(fromBotId)
-    const origin = parent?.meta?.origin ?? (turn !== undefined ? 'operator' : undefined)
-    const ask = parent?.meta?.ask ?? turn?.askText
-    return {
-      ...(origin ? { origin } : {}),
-      ...(typeof ask === 'string' && ask !== '' ? { ask: headOf(ask, 240) } : {}),
-    }
-  }
-  const workOrigin = id => (id === undefined ? undefined : findDbWork(id)?.meta?.origin)
-  const workAsk = id => (id === undefined ? undefined : findDbWork(id)?.meta?.ask)
-  // The open Bot-to-Bot jobs, in the shape the operator task lists read: who sent each,
-  // who does it, when it opened, and where it came from.
-  function operatorWorksView() {
-    const db = existingCoordDb()
-    if (db === null) return []
-    const out = []
-    for (const work of db.listWorks({ activeOnly: true, limit: 1000 })) {
-      if (work.originKind === 'request_dedup' || work.roomId) continue
-      const from = work.meta?.callerBotId
-        ?? db.listCalls({ childWorkId: work.workId, limit: 1 })[0]?.callerBotId
-      if (from === undefined || work.botId === undefined || from === work.botId) continue
-      out.push({
-        id: work.workId,
-        ...(work.workRef ? { ref: work.workRef } : {}),
-        from,
-        to: work.botId,
-        at: work.createdAt,
-        ...(work.meta?.origin ? { origin: work.meta.origin } : {}),
-        ...(work.meta?.ask ? { ask: work.meta.ask } : {}),
-      })
-    }
-    return out
-  }
-
   // Creates a tracked delegation (`childWork + call + wait(kind='call') + initial inbox(request)`)
   // in a single atomic SQLite transaction, enforcing wait-graph cycle detection (both work-level
   // and Bot-level) and privacy boundaries.
@@ -496,9 +457,6 @@ export function install(rt) {
       const childPrivacy = privacyScoped || parent.privacyScoped === true
       const effectiveSessionId = sessionId ?? (roomId ? rt.roomOf(roomId)?.sessions?.[calleeBotId] : rt.chatOf?.(calleeBotId))
       const callerDisplayName = callerBot?.name ?? 'teammate'
-      // [local] Operator tasks: the job remembers where it came from (the work above, else
-      // the turn its sender is running) and the operator's ask, in the work's own meta.
-      const originMeta = operatorOriginMeta(parent, callerBotId)
 
       const { work: childWork } = rt.coordDb.createWork({
         workId: id,
@@ -521,7 +479,6 @@ export function install(rt) {
         workspaceMode: workspaceMode ?? ((workspaceDir ?? calleeBot?.workDir ?? rt.teamFolder?.()) ? 'write' : 'isolated'),
         meta: {
           ...(meta ?? {}),
-          ...originMeta,
           callerBotId,
           returnAddress: effectiveReturn,
         },
@@ -616,7 +573,6 @@ export function install(rt) {
       executionKind: executionKindOf(ownerBot),
       workspaceDir: bot?.workDir ?? rt.teamFolder?.(),
       meta: {
-        ...operatorOriginMeta(parentWork, from),
         ...(name ? { name } : {}),
         ...(child ? { child, taskId: toTaskId ?? child } : {}),
         ...(fromRoom ? { fromRoom } : {}),
@@ -1502,9 +1458,6 @@ export function install(rt) {
 
   Object.assign(rt, {
     workOf,
-    workOrigin,
-    workAsk,
-    operatorWorksView,
     openCall: createCall,
     createCall,
     openWork,

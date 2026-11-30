@@ -6649,3 +6649,79 @@ test('dispose drains an in-flight token card send and persists delivered state s
     'restart must not resend a form card that finished delivering during dispose',
   )
 })
+
+// [2026-11-30 local] Skill updates (learning proposals) reach IM as cards. The proposals
+// live in their own store, so the test stands in for it on rt; IM reads it at call time.
+const learningStub = (s, proposals) => {
+  const answers = []
+  s.rt.learningView = () => (proposals.length === 0 ? {} : { a: proposals.slice() })
+  s.rt.learningEndpoint = async (endpoint, body) => {
+    assert.equal(endpoint, 'learning-answer')
+    const at = proposals.findIndex(entry => entry.id === body.id)
+    if (at === -1) throw Object.assign(new Error('This proposal is no longer open'), { code: 'bot/stale' })
+    answers.push(body)
+    proposals.splice(at, 1)
+    s.rt.inboxChanged?.()
+    return { applied: body.approve === true }
+  }
+  return answers
+}
+const learningProposal = (id, extra = {}) => ({ id, kind: 'skill', action: 'create', botId: 'a', at: Date.now() + 1, name: `skill-${id}`, description: 'Use when the deploy needs a check', why: 'The work kept repeating this step', ...extra })
+
+test('a skill update made after IM learned of it reaches the chat as a card and a press approves it', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  await pairedChat(s)
+  await s.rt.save()
+  await s.flush()
+  const proposals = []
+  const answers = learningStub(s, proposals)
+  // One proposal older than the cutoff: it stays in the app.
+  proposals.push(learningProposal('old', { at: 1 }))
+  proposals.push(learningProposal('p1'))
+  await s.rt.save()
+  await s.flush()
+  const cards = s.fake.sent.filter(entry => /proposes a skill update/.test(entry.text ?? ''))
+  assert.equal(cards.length, 1, 'only the new proposal is sent')
+  assert.match(cards[0].text, /^Chief proposes a skill update: new skill "skill-p1"/)
+  assert.match(cards[0].text, /Why: The work kept repeating this step/)
+  assert.deepEqual(cards[0].buttons.map(button => button.data), ['l:p1:yes', 'l:p1:no'])
+  await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'l:p1:yes', messageId: cards[0].messageId ?? 1 })
+  assert.deepEqual(answers, [{ id: 'p1', approve: true }])
+  await s.flush()
+  assert.ok(s.fake.edited.some(entry => /approved/.test(entry.text)), 'the card edits shut as approved')
+  // A second press on the answered card is stale and answers nothing.
+  await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'l:p1:no', messageId: cards[0].messageId ?? 1 })
+  assert.equal(answers.length, 1)
+})
+
+test('a typed 2 declines the newest skill update, and one answered in the app settles its IM card', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  await pairedChat(s)
+  await s.rt.save()
+  await s.flush()
+  const proposals = []
+  const answers = learningStub(s, proposals)
+  proposals.push(learningProposal('p2', { kind: 'agents', folder: 'C:/work', edits: [{ op: 'add', text: 'Run the checks first' }] }))
+  await s.rt.save()
+  await s.flush()
+  const card = s.fake.sent.find(entry => /proposes a change to the project rules/.test(entry.text ?? ''))
+  assert.ok(card, 'the rules card was sent')
+  assert.match(card.text, /- add: Run the checks first/)
+  s.prompts.length = 0
+  await dm(s, 'u1', '2')
+  assert.deepEqual(answers, [{ id: 'p2', approve: false }])
+  assert.equal(s.prompts.length, 0, 'the number answered the card, not the Bot')
+
+  proposals.push(learningProposal('p3'))
+  await s.rt.save()
+  await s.flush()
+  const edited = s.fake.edited.length
+  // Answered on the computer: the proposal leaves the store, the IM card edits shut.
+  proposals.splice(0, proposals.length)
+  s.rt.inboxChanged?.()
+  await s.rt.save()
+  await s.flush()
+  assert.equal(s.fake.edited.length, edited + 1)
+})
