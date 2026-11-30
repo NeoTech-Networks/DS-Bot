@@ -136,7 +136,7 @@ export function install(rt) {
       if (work.work !== undefined) runningWork.set(botId, work.work)
       // The ask the work was opened for outlives the turn that took it, so a Bot that
       // took the job on shows what the operator asked for, not the hand-on message.
-      const openedFor = operator && work.work !== undefined ? state.works?.[work.work]?.ask : undefined
+      const openedFor = operator && work.work !== undefined ? rt.workAsk?.(work.work) : undefined
       const text = operator ? askLine(openedFor ?? relayBody(work)) : work.said
       add(botId, operator ? 'operator' : 'active', {
         kind: operator ? (work.originFrom ? 'relay' : 'ask') : 'turn',
@@ -150,10 +150,13 @@ export function install(rt) {
         ...(work.roomId ? { roomId: work.roomId } : {}),
       })
     }
-    for (const [id, work] of Object.entries(state.works ?? {})) {
-      if (work?.to === undefined || work.from === undefined || work.to === work.from) continue
+    // Since 0.4.3 the open jobs live in the coordination database (handoffs.js).
+    const openWorks = rt.operatorWorksView?.() ?? []
+    for (const work of openWorks) {
+      const { id } = work
       // The running turn already says this job is being done, so the order stands back.
-      if (runningWork.get(work.to) === id) continue
+      const running = runningWork.get(work.to)
+      if (running !== undefined && (running === id || running === work.ref || id === `handoff:${running}`)) continue
       add(work.to, work.origin === 'operator' ? 'operator' : 'active', { kind: 'order', key: `order:${id}`, from: work.from, at: work.at })
     }
     // A Bot waiting on another Bot for the user's job is still the user's job: the open
@@ -161,7 +164,7 @@ export function install(rt) {
     const operatorWorkOf = (botId) => {
       let at
       let operator = false
-      for (const work of Object.values(state.works ?? {})) {
+      for (const work of openWorks) {
         if (work?.origin !== 'operator' || (work.to !== botId && work.from !== botId)) continue
         operator = true
         if (work.at !== undefined && (at === undefined || work.at < at)) at = work.at

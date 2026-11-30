@@ -10,6 +10,7 @@ import { install, openDecisions } from '../src/host/operator-tasks.js'
 import { install as installTurns } from '../src/host/turns.js'
 import { install as installHandoffs } from '../src/host/handoffs.js'
 import { SOURCE_KIND } from '../src/host/constants.js'
+import { openCoordinationDb } from '../src/host/coordination-db.js'
 
 const line = record => JSON.stringify(record)
 
@@ -33,15 +34,18 @@ test('openDecisions keeps the newest record per id and only open decisions', () 
   assert.equal(decisions[0].at, Date.parse('2026-11-01T09:00:00'))
 })
 
-function fakeRuntime({ looseEnds, state = {}, work = {}, waiting = {}, approvals = [] }) {
+// Since 0.4.3 the open jobs come from the coordination database through
+// rt.operatorWorksView (handoffs.js), already filtered to Bot-to-Bot work.
+function fakeRuntime({ looseEnds, state = {}, works = [], work = {}, waiting = {}, approvals = [] }) {
   const rt = {
     config: { looseEnds },
     state: {
       bots: { chief: { id: 'chief', name: 'Igor' }, coder: { id: 'coder', name: 'Harness Code' } },
-      questions: {}, views: {}, secretRequests: {}, works: {}, ...state,
+      questions: {}, views: {}, secretRequests: {}, ...state,
     },
     chatOwners: new Map([['chief-chat', 'chief'], ['coder-chat', 'coder']]),
     groupOwners: new Map([['coder-in-room', { botId: 'coder', roomId: 'room-1' }]]),
+    operatorWorksView: () => works,
     workView: () => work,
     waitingView: () => waiting,
     approvalsView: () => approvals,
@@ -64,12 +68,8 @@ test('operatorTasksView sorts each source onto the right Bot and list', () => {
         questions: { 'chief-chat': { id: 'q1', question: 'Which option?', askedAt: 10 }, 'coder-in-room': { id: 'q2', question: 'Merge now?', askedAt: 20 } },
         views: { 'coder-chat': { id: 'v1', title: 'Pick a theme', askedAt: 30 } },
         secretRequests: { coder: [{ id: 's1', name: 'GITHUB_TOKEN', purpose: 'push', status: 'pending', askedAt: 5 }, { id: 's2', name: 'OLD', status: 'saved', askedAt: 1 }] },
-        works: {
-          w1: { from: 'chief', to: 'coder', open: [], results: [], at: 100 },
-          w2: { from: 'coder', room: 'room-1', open: [], results: [], at: 110 },
-          w3: { from: 'coder', to: 'coder', open: [], results: [], at: 120 },
-        },
       },
+      works: [{ id: 'w1', from: 'chief', to: 'coder', at: 100 }],
       work: { coder: { since: 200, tool: 'pwsh', target: 'index.js' } },
       waiting: { chief: { bots: ['coder'], rooms: [], for: [] } },
       approvals: [{ id: 'a1', botId: 'chief', sessionId: 'chief-chat', tool: 'Write', reason: 'outside the grant', at: 40 }],
@@ -98,12 +98,10 @@ test('operatorTasksView sorts each source onto the right Bot and list', () => {
 test('work the user started is in Operator Tasks, and the order for it stands back', () => {
   const rt = fakeRuntime({
     looseEnds: false,
-    state: {
-      works: {
-        w1: { from: 'chief', to: 'coder', origin: 'operator', open: [], results: [], at: 90 },
-        w2: { from: 'chief', to: 'coder', open: [], results: [], at: 80 },
-      },
-    },
+    works: [
+      { id: 'w1', from: 'chief', to: 'coder', origin: 'operator', at: 90 },
+      { id: 'w2', from: 'chief', to: 'coder', at: 80 },
+    ],
     work: {
       coder: { since: 100, tool: 'pwsh', work: 'w1', origin: 'operator', originFrom: 'Igor', ask: 'Add the panel' },
       chief: { since: 110, said: 'Reading the repo' },
@@ -131,18 +129,23 @@ test('work the user started is in Operator Tasks, and the order for it stands ba
 
 // The host records the origin on the running turn (turns.js), so the details panel and
 // the header badge can tell the user's own asks apart from the team's work.
-function turnHost({ works = {} } = {}) {
+function turnHost() {
   let listener
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-optasks-host-'))
+  const bots = { b: { id: 'b', name: 'Writer' }, chief: { id: 'chief', name: 'Igor' } }
   const rt = {
     ctx: { on: (name, fn) => { if (name === 'session/event') listener = fn } },
     config: { looseEnds: false },
-    home: mkdtempSync(join(tmpdir(), 'ds-bot-optasks-host-')),
-    state: { exchangeTurns: {}, questions: {}, views: {}, secretRequests: {}, works, bots: { b: { id: 'b', name: 'Writer' } } },
+    home,
+    // [local] Works live in the coordination database since 0.4.3.
+    coordDb: openCoordinationDb({ home }),
+    readOnly: () => undefined,
+    state: { exchangeTurns: {}, questions: {}, views: {}, secretRequests: {}, bots },
     isBotSession: () => true,
     roomOf: () => undefined,
     groupOwners: new Map(),
     chatOwners: new Map([['b', 'b']]),
-    botOf: id => ({ b: { id: 'b', name: 'Writer' } })[id],
+    botOf: id => bots[id],
     selfOf: id => id,
     chatOf: id => id,
     save: async () => {},
@@ -205,9 +208,17 @@ test('a job handed on keeps the operator ask, and the turn taking it shows that 
   emit('b', 'turn/start', { turn: 1 })
   emit('b', 'user/message', { content: textBlock('Fix the sidebar card'), source: { kind: 'user' } })
   rt.openWork('w1', { from: 'b', to: 'chief' })
-  assert.equal(rt.state.works.w1.origin, 'operator')
-  assert.equal(rt.state.works.w1.ask, 'Fix the sidebar card')
+  // Read back from the coordination database, not from memory.
+  assert.equal(rt.coordDb.getWork('w1').meta.origin, 'operator')
+  assert.equal(rt.coordDb.getWork('w1').meta.ask, 'Fix the sidebar card')
+  assert.equal(rt.workOrigin('w1'), 'operator')
+  const listed = rt.operatorWorksView().find(work => work.id === 'w1')
+  assert.equal(listed.from, 'b')
+  assert.equal(listed.to, 'chief')
+  assert.equal(listed.origin, 'operator')
   emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  // The job outlives the turn: it is still the operator's order on the Bot doing it.
+  assert.equal(rt.operatorTasksView().chief.operator.find(item => item.key === 'order:w1')?.kind, 'order')
 
   // The next turn works on that job: the card keeps the ask, not the hand-on message.
   emit('b', 'turn/start', { turn: 2 })
