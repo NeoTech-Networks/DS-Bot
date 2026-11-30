@@ -222,7 +222,8 @@ test('a message that arrives while the Bot is idle keeps its whole body', async 
   t.after(stop)
 
   await tool('delegate_work', { to: 'Writer', goal: 'how are you' }, 'a')
-  assert.deepEqual(agents.get('b').calls.map(([kind]) => kind), ['steer'])
+  // 0.4.3 queues work for an idle Bot as a follow-up (0.4.1 steered it); either way it is one delivery.
+  assert.equal(agents.get('b').calls.length, 1)
   const [, only] = agents.get('b').calls[0]
   // Nothing was read before it, so nothing is handed back: no pointer, no flag.
   assert.match(textOf(only.content), /^\[Work #W\d+ from Chief[^\]]*\]\nhow are you$/)
