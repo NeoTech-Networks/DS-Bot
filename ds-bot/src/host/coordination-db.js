@@ -2857,8 +2857,7 @@ export function openCoordinationDb({
 
       const legacyWorks = legacyState?.works && typeof legacyState.works === 'object' ? legacyState.works : {}
       const legacyWorkEntries = Object.entries(legacyWorks).filter(([, w]) => w && typeof w === 'object')
-      // [local] origin and ask are the operator-task fields the stack kept on a work; they do not make a shell a real work.
-      const exchangeShellFields = new Set(['id', 'from', 'to', 'at', 'state', 'open', 'results', 'worked', 'rounds', 'origin', 'ask'])
+      const exchangeShellFields = new Set(['id', 'from', 'to', 'at', 'state', 'open', 'results', 'worked', 'rounds'])
 
       const hasLegacyInflightTurns = legacyInflight?.turns && typeof legacyInflight.turns === 'object'
         && Object.keys(legacyInflight.turns).length > 0
@@ -2903,7 +2902,7 @@ export function openCoordinationDb({
           imOrigin: lw.imOrigin,
           privacyScoped: bot?.private === true || bot?.privacy === true,
           sessionId: resolvedSessionId,
-          meta: { migratedFrom: 'state.works', legacyWorkId: id, legacyState: lw.state ?? 'open', ...(lw.origin === 'operator' ? { origin: 'operator' } : {}), ...(typeof lw.ask === 'string' && lw.ask !== '' ? { ask: lw.ask } : {}), ...(Array.isArray(lw.results) && lw.results.length > 0 ? { legacyResults: lw.results } : {}) },
+          meta: { migratedFrom: 'state.works', legacyWorkId: id, legacyState: lw.state ?? 'open', ...(Array.isArray(lw.results) && lw.results.length > 0 ? { legacyResults: lw.results } : {}) },
         })
         trackWork(res)
         if (lw.state === 'paused' && res.created) {

@@ -123,6 +123,16 @@ export function install(rt) {
         reject: 'Reject',
         typeOwn: 'Type my own answer',
         typePrompt: 'Type your answer and send it.',
+        skillAsk: `${values.bot} proposes a skill update: `,
+        rulesAsk: `${values.bot} proposes a change to the project rules: `,
+        skillNew: 'new skill',
+        skillChange: 'change to skill',
+        skillWhy: 'Why',
+        approve: 'Approve',
+        decline: 'Decline',
+        approved: 'approved',
+        declined: 'declined',
+        approveFailed: `Could not apply it: ${values.error}. The card stays open; approve again or decline it.`,
       },
       zh: {
         requested: '已向 DS Bot 发出连接请求，请在电脑上的 DS Bot 设置 → IM 里允许。',
@@ -151,6 +161,16 @@ export function install(rt) {
         allow: '允许一次',
         reject: '拒绝',
         typeOwn: '自己输入答案',
+        skillAsk: `${values.bot} 提议更新技能：`,
+        rulesAsk: `${values.bot} 提议修改项目规则：`,
+        skillNew: '新技能',
+        skillChange: '修改技能',
+        skillWhy: '原因',
+        approve: '批准',
+        decline: '拒绝',
+        approved: '已批准',
+        declined: '已拒绝',
+        approveFailed: `没能应用：${values.error}。卡片仍然有效，可以再批准一次或拒绝。`,
         typePrompt: '输入你的答案后发送。',
       },
       'zh-TW': {
@@ -328,7 +348,8 @@ export function install(rt) {
         typePrompt: 'Schreibe deine Antwort und sende sie.',
       },
     }
-    return (table[lang] ?? table.en)[key] ?? key
+    // [local] A key a locale lacks (the skill-update card strings) falls back to English.
+    return table[lang]?.[key] ?? table.en[key] ?? key
   }
 
   // ---------------------------------------------------------------- runtime file
@@ -1625,6 +1646,29 @@ export function install(rt) {
     return 'answered'
   }
   const sendCardReply = async (conn, chat, body) => sendText(conn, { key: chat.key, kind: chat.kind, title: chat.title }, body)
+  // [local] A learning proposal answered in IM goes through DS Bot's own answer path, so
+  // approving applies the skill or rule exactly as the app card does. A failed approval
+  // keeps the card open there and here.
+  const learningOpen = id => Object.values(rt.learningView?.() ?? {}).flat().some(entry => entry.id === id)
+  const answerLearningCard = async (conn, chat, cardKey, approve) => {
+    const held = openCard(conn, chat.key, cardKey)
+    if (held === undefined) return false
+    try {
+      await rt.learningEndpoint('learning-answer', { id: held.cardKey.slice(2), approve })
+    } catch (error) {
+      if (error?.code === 'bot/stale') {
+        await settleCard(conn.id, held.cardKey, text('answered'))
+        await sendCardReply(conn, chat, text('stale'))
+        await settledEdits(conn)
+        return 'stale'
+      }
+      await sendCardReply(conn, chat, text('approveFailed', { error: String(error?.message ?? error).slice(0, 200) }))
+      return 'failed'
+    }
+    await settleCard(conn.id, held.cardKey, approve ? text('approved') : text('declined'))
+    await settledEdits(conn)
+    return 'answered'
+  }
 
   // A card whose typed-answer button was tapped, per chat: the next text there is
   // its answer. One per chat, so a second tap replaces the first. Not persisted:
@@ -1680,7 +1724,7 @@ export function install(rt) {
     const data = runtimes.get(conn.id)?.data
     if (data === undefined) return undefined
     for (const cardKey of Object.keys(data.cards).reverse()) {
-      if (!cardKey.startsWith('q:') && !cardKey.startsWith('a:') && !cardKey.startsWith('v:')) continue
+      if (!cardKey.startsWith('q:') && !cardKey.startsWith('a:') && !cardKey.startsWith('v:') && !cardKey.startsWith('l:')) continue
       const entry = openCard(conn, chatKey, cardKey)?.entry
       if (entry === undefined) continue
       if (entry.numbered ?? !cardKey.startsWith('v:')) return { cardKey, entry }
@@ -1867,6 +1911,10 @@ export function install(rt) {
             const answered = await answerViewCard(conn, msg.chat, held.cardKey, picked[0] - 1, msg.sender.id)
             if (answered !== false) { await persistInboundSeen(); return }
           }
+        } else if (held !== undefined && held.cardKey.startsWith('l:')
+          && picked.length === 1 && (picked[0] === 1 || picked[0] === 2) && learningOpen(held.cardKey.slice(2))) {
+          const answered = await answerLearningCard(conn, msg.chat, held.cardKey, picked[0] === 1)
+          if (answered !== false) { await persistInboundSeen(); return }
         } else if (held !== undefined && held.cardKey.startsWith('a:')
           && picked.length === 1 && (picked[0] === 1 || picked[0] === 2)) {
           const entry = rt.approvalsView().find(item => `a:${item.id}` === held.cardKey)
@@ -1981,6 +2029,13 @@ export function install(rt) {
       if (answered === false) await sendCardReply(conn, chat, text('stale'))
       return
     }
+    if (data.startsWith('l:') && cut > 2) {
+      if (choice === 'yes' || choice === 'no') {
+        const answered = await answerLearningCard(conn, chat, cardKey, choice === 'yes')
+        if (answered === false) await sendCardReply(conn, chat, text('stale'))
+      }
+      return
+    }
     if (data.startsWith('a:') && cut > 2) {
       if (choice === 'allow' || choice === 'reject') {
         const entry = rt.approvalsView?.().find(item => `a:${item.id}` === cardKey)
@@ -2004,11 +2059,23 @@ export function install(rt) {
       return `${text('question', { bot })}${title ?? ''}${detail !== '' ? `\n${detail}` : ''}\n${options}\n(${text('numbers')})`
     },
     approval: (bot, entry) => `${text('approval', { bot })}${entry.tool}${entry.reason ? `: ${entry.reason}` : ''}${entry.detail?.text ? `\n${entry.detail.text}` : ''}${entry.detail?.code ? `\n${entry.detail.code}` : ''}`,
+    // [local] A learning proposal: a new or changed skill, or an edit to a folder's AGENTS.md.
+    learning: (bot, proposal) => {
+      const why = proposal.why ? `\n${text('skillWhy')}: ${proposal.why}` : ''
+      const choices = `\n1. ${text('approve')}\n2. ${text('decline')}\n(${text('numbers')})`
+      if (proposal.kind === 'agents') {
+        const edits = (proposal.edits ?? []).map(edit => `- ${edit.op}: ${String(edit.text ?? '').split('\n')[0].slice(0, 200)}`).join('\n')
+        return `${text('rulesAsk', { bot })}${proposal.folder ?? ''}${edits !== '' ? `\n${edits}` : ''}${why}${choices}`
+      }
+      const what = text(proposal.action === 'update' ? 'skillChange' : 'skillNew')
+      return `${text('skillAsk', { bot })}${what} "${proposal.name}"${proposal.description ? `\n${proposal.description}` : ''}${why}${choices}`
+    },
   }
   const cardButtons = {
     question: (question) => (question.multiSelect === true ? undefined : (question.options ?? []).map((option, index) => ({ data: `q:${question.id}:${index}`, label: option.label }))),
     view: (id, choice) => choice.options.map((option, index) => ({ data: `v:${id}:${index}`, label: option.label })),
     approval: (id) => [{ data: `a:${id}:allow`, label: text('allow') }, { data: `a:${id}:reject`, label: text('reject') }],
+    learning: (id) => [{ data: `l:${id}:yes`, label: text('approve') }, { data: `l:${id}:no`, label: text('decline') }],
   }
 
   // [2026-11-17 local] Cards keep the local layout and typed-answer button, on top of
@@ -2141,6 +2208,24 @@ export function install(rt) {
         await sendCard(conn, cardKey, targets, `${text('viewShow', { bot: bot.name })}${form !== '' ? `\n${form}` : view.title ? `\n${view.title}` : ''}${picks}`, buttons, choices.length > 0,
           view.issueDraft === undefined && choices.length === 0 ? view.view : undefined)
       }
+      // [local] Learning proposals (skill updates, project-rule edits): every chat following
+      // the Bot gets one card. Only proposals made after this connection first saw the
+      // feature are sent; older ones stay in the app (`learningSince`, kept with the runtime).
+      const runtime = (await dataOf(conn.id)).runtime
+      if (typeof runtime.learningSince !== 'number') {
+        runtime.learningSince = Date.now()
+        scheduleWrite(conn.id)
+      }
+      for (const [botId, list] of Object.entries(rt.learningView?.() ?? {})) {
+        const bot = rt.botOf(botId)
+        if (bot === undefined) continue
+        for (const proposal of list) {
+          if (!(Number(proposal.at) >= runtime.learningSince)) continue
+          const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.learning(proposal.id) : undefined
+          flushHeld(botId)
+          await sendCard(conn, `l:${proposal.id}`, botCardTargets(conn, botId), cardText.learning(bot.name, proposal), buttons, true)
+        }
+      }
     }
   }
   const diffCards = () => trackOutbound(dispatchCards())
@@ -2177,7 +2262,8 @@ export function install(rt) {
       const openCard = cardKey => cardKey.startsWith('q:') ? openIds.has(cardKey)
         : cardKey.startsWith('a:') ? rt.approvalsView().some(entry => `a:${entry.id}` === cardKey)
           : cardKey.startsWith('s:') ? openSecret.has(cardKey)
-            : cardKey.startsWith('v:') ? openViews.has(cardKey) : false
+            : cardKey.startsWith('v:') ? openViews.has(cardKey)
+              : cardKey.startsWith('l:') ? learningOpen(cardKey.slice(2)) : false
       for (const [cardKey, entries] of Object.entries(data.cards)) {
         if (openCard(cardKey)) continue
         for (const entry of entries) {
@@ -3037,6 +3123,14 @@ export function install(rt) {
       }
     })().catch(() => {}))
   })
+
+  // [local] Learning proposals live in their own file: a new or answered one changes the
+  // inbox, not the saved state, so that change dispatches and settles cards as well.
+  const offInbox = rt.onInboxChanged?.(() => {
+    if (stopped) return
+    void trackOutbound(diffCards().then(settleGone).catch(() => {}))
+  })
+  ctx.effect(() => () => offInbox?.(), 'ds-bot: im learning cards')
 
   rt.onSaved(() => {
     if (stopped) return

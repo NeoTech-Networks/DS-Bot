@@ -715,20 +715,6 @@ export function install(rt) {
     entry.info = info
     // [local] The trigger's text without its header line, for the card gate (card-gate.js).
     entry.infoText = typeof text === 'string' ? text : undefined
-    // [local] Where the job came from. A relay carries `origin` on its message source, so
-    // the operator's ask passes on hop by hop; the work it is for keeps it across a
-    // restart (handoffs.js, work meta in the coordination database since 0.4.3), so a
-    // turn claimed for that work is the operator's too.
-    const askedFor = rt.workOf?.(info)
-    const operator = info?.origin === 'operator'
-      || (askedFor !== undefined && rt.workOrigin?.(askedFor) === 'operator')
-      || (info?.work !== undefined && rt.workOrigin?.(info.work) === 'operator')
-    if (operator && !rt.groupOwners.has(sessionId)) {
-      entry.origin = 'operator'
-      entry.originAt ??= Date.now()
-      if (typeof info.senderName === 'string') entry.originFrom = info.senderName
-      if (typeof text === 'string' && text.trim() !== '') entry.askText = text
-    }
     if (rt.groupOwners.has(sessionId)) return
     const work = rt.workOf?.(info)
     const internalWork = !answersUser(info) && rt.ownsWork?.(rt.selfOf(sessionId), work)
@@ -791,18 +777,7 @@ export function install(rt) {
       const owner = rt.groupOwners.get(id)
       const botId = owner?.botId ?? rt.chatOwners.get(id)
       if (botId === undefined || (owner !== undefined && bots[botId] !== undefined)) continue
-      const forWork = rt.workOf?.(entry.info)
-      bots[botId] = {
-        since: entry.since,
-        ...doingOf(entry),
-        ...(owner ? { roomId: owner.roomId } : {}),
-        ...(forWork !== undefined ? { work: forWork } : {}),
-        ...(entry.origin === 'operator' ? {
-          origin: 'operator',
-          ...(entry.originFrom ? { originFrom: entry.originFrom } : {}),
-          ...(entry.askText ? { ask: entry.askText } : {}),
-        } : {}),
-      }
+      bots[botId] = { since: entry.since, ...doingOf(entry), ...(owner ? { roomId: owner.roomId } : {}) }
     }
     for (const [id] of subagentsByParent) {
       const sub = subagentDoingOf(id)
@@ -819,20 +794,6 @@ export function install(rt) {
       else bots[job.botId] ??= work
     }
     return bots
-  }
-
-  // [local] The running turn a Bot is doing for the operator, when it has one: its own
-  // chat first, else a group Session it speaks in. delivery.js and handoffs.js read it,
-  // so a relay carries the origin on and the work a job waits for keeps it.
-  const operatorTurnOf = (botId) => {
-    if (botId === undefined) return undefined
-    const own = live.get(rt.chatOf(botId))
-    if (own?.turn !== undefined && own.origin === 'operator') return own
-    for (const [id, entry] of live) {
-      if (entry.turn === undefined || entry.origin !== 'operator') continue
-      if (rt.groupOwners.get(id)?.botId === botId) return entry
-    }
-    return undefined
   }
 
   const turnsView = () => Object.fromEntries([...live]
@@ -1304,12 +1265,6 @@ export function install(rt) {
           entry.uiToolCount = carry.uiToolCount ?? 0
           entry.opened = true
           entry.carried = true
-          // A steer cut carries the job's origin too: the fresh turn goes on with the
-          // same work, so it is the same Operator Task.
-          entry.origin = carry.origin
-          entry.originFrom = carry.originFrom
-          entry.askText = carry.askText
-          entry.originAt = carry.originAt
           entry.userInput = Boolean(entry.userInput || carry.userInput)
           if (carry.info !== undefined) claimTrigger(id, entry, carry.info)
           if (carry.info !== undefined && claimedPending !== undefined
@@ -1392,17 +1347,6 @@ export function install(rt) {
         }
         const bare = info => info?.handoff === true && info.resume !== true
         const opened = entry.opened === true
-        // The operator's own line, or a task they scheduled, starts Operator work. A group
-        // post is queued as a room message and belongs to the group, so group work stays
-        // in Active Tasks. A message sent while the turn runs keeps the origin on the
-        // entry, so the wait until its own turn answers it still shows as the operator's.
-        if (!rt.groupOwners.has(id) && (source?.kind === 'user' || source?.kind === 'schedule')) {
-          entry.origin = 'operator'
-          entry.originAt ??= Date.now()
-          delete entry.originFrom
-          const asked = textOf(event.data.content)
-          if (asked.trim() !== '') entry.askText = asked
-        }
         if (entry.turn !== undefined && !bare(source)
           && (source?.kind === 'user' || source?.kind === REPLY_KIND || source?.kind === 'schedule' || source?.kind === SOURCE_KIND)) {
           entry.opened = true
@@ -1601,13 +1545,6 @@ export function install(rt) {
         if (event.data?.target === 'next-step' && entry.turn !== undefined
           && (event.data.inserted ?? []).some(message => message?.source?.kind === 'user')) {
           entry.steeredAt = event.time ?? Date.now()
-          // The user's line steered the running turn: it is the operator's work, and no
-          // longer a manager's relay.
-          if (!rt.groupOwners.has(id)) {
-            entry.origin = 'operator'
-            entry.originAt ??= Date.now()
-            delete entry.originFrom
-          }
         }
         break
       case 'assistant/message': {
@@ -1632,7 +1569,7 @@ export function install(rt) {
         const steerCut = cut !== undefined && event.data?.reason?.kind === 'aborted'
           && event.data.reason.reason?.kind === 'hook' && event.data.reason.reason.reason === STEER_CUT
         if (steerCut) {
-          entry.carry = { info: entry.info, joined: entry.joined ?? [], later: entry.later ?? [], texts: entry.texts.slice(0, cut.texts), shown: entry.shown, answers: entry.answers, toolCount: entry.toolCount ?? 0, workToolCount: entry.workToolCount ?? 0, uiToolCount: entry.uiToolCount ?? 0, userInput: true, origin: entry.origin, originFrom: entry.originFrom, askText: entry.askText, originAt: entry.originAt }
+          entry.carry = { info: entry.info, joined: entry.joined ?? [], later: entry.later ?? [], texts: entry.texts.slice(0, cut.texts), shown: entry.shown, answers: entry.answers, toolCount: entry.toolCount ?? 0, workToolCount: entry.workToolCount ?? 0, uiToolCount: entry.uiToolCount ?? 0, userInput: true }
         }
         const info = entry.info
         const joined = entry.joined ?? []
@@ -1656,14 +1593,6 @@ export function install(rt) {
         const since = entry.since
         entry.turn = undefined
         entry.info = undefined
-        // The turn's reply answers what it was doing, so an Operator Task ends here. A
-        // job that still waits on another Bot stays listed through its open work
-        // (handoffs.js), and an ask that is still queued marks the entry again when it
-        // arrives.
-        entry.origin = undefined
-        entry.originFrom = undefined
-        entry.askText = undefined
-        entry.originAt = undefined
         entry.texts = []
         entry.shown = 0
         entry.step = undefined
@@ -2108,5 +2037,5 @@ export function install(rt) {
 
   const callSeq = (sessionId, callId) => live.get(sessionId)?.calls?.get(callId)?.seq
 
-  Object.assign(rt, { live, liveOf, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, operatorTurnOf, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, releaseBot, forgetSessionTurn, unblockBots, resumeBot, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, stopSubagents, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
+  Object.assign(rt, { live, liveOf, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, releaseBot, forgetSessionTurn, unblockBots, resumeBot, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, stopSubagents, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
 }

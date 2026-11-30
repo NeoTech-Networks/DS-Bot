@@ -284,13 +284,6 @@ export function install(rt) {
     const fromName = senderName ?? from?.name ?? 'You'
     const room = rt.roomOf(roomId)
     const asker = work === undefined ? undefined : rt.botOf(rt.resolveWork?.(work)?.work?.from ?? state.works?.[work]?.from)?.name
-    // A message sent while its sender works for the operator is the operator's ask, and
-    // says so on its source: each relay hop passes it on, so a job keeps its origin all
-    // the way down the team. After a restart the work it is for remembers (handoffs.js,
-    // in the coordination database since 0.4.3).
-    const origin = rt.operatorTurnOf?.(fromId) !== undefined
-      ? 'operator'
-      : (work === undefined ? undefined : rt.workOrigin?.(work))
     const resolvedWorkRef = workRef ?? rt.workRefOf?.(role === 'reply' ? replyTo : askWork ?? work ?? exchangeId)
     const idemKey = idempotencyKey ?? exchangeId
     const resolvedTransferId = transferId ?? (wake === false ? undefined : randomUUID())
@@ -302,7 +295,6 @@ export function install(rt) {
       ...(resolvedTransferId ? { transferId: resolvedTransferId } : {}),
       idempotencyKey: idemKey,
       senderName: fromName,
-      ...(origin === 'operator' ? { origin } : {}),
       ...(wake === false ? { silent: true } : {}),
       ...(work ? { work } : {}),
       ...(resolvedWorkRef ? { workRef: resolvedWorkRef } : {}),
