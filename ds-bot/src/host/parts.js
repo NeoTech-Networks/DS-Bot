@@ -2169,11 +2169,8 @@ export function install(rt) {
   // falls back to pruning them when older results alone cannot drop below `target`.
   async function pruneToolResults(agent, { inTurn = false, target, signal } = {}) {
     if (localPart(agent.session)) return { pruned: 0 }
-    // [2026-11-27 local] DSH's session format accepts a tool/result replacement only inside
-    // an open turn. Between turns the pruner's compaction/prune + tool/result pair is written
-    // with no turn open: the live session takes it, but the stored log can never load again.
     if (signal?.aborted) return { pruned: 0, deferred: true }
-    if (!inTurn) return { pruned: 0 }
+    if (!inTurn && !isAgentIdle(agent)) return { busy: true, pruned: 0 }
     const pruner = prunerOf(agent)
     if (typeof pruner?.pruneSession !== 'function') return { pruned: 0 }
     const canWriteReplacement = activeSignal => !activeSignal?.aborted
