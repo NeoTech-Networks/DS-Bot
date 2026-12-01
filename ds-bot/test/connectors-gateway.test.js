@@ -123,3 +123,56 @@ test('gateway preserves MCP POST headers and bodies and reports expired sessions
   assert.match(JSON.stringify(logs), /notion.*POST.*404/)
   assert.equal(JSON.stringify(logs).includes('private-'), false)
 })
+
+// [local] Moonshot / Kimi refuse tuple-form arrays; the gateway hands every model plain arrays.
+import { portableSchema } from '../src/host/connectors/gateway.js'
+
+test('tuple arrays in connector tool schemas become plain arrays', () => {
+  const pair = { type: 'number', minimum: 0, maximum: 1 }
+  assert.deepEqual(portableSchema({ type: 'array', prefixItems: [pair, pair], items: false }), { type: 'array', items: pair, maxItems: 2 })
+  assert.deepEqual(portableSchema({ type: 'array', items: [{ type: 'string' }, { type: 'number' }] }), { type: 'array', items: { anyOf: [{ type: 'string' }, { type: 'number' }] } })
+  assert.deepEqual(portableSchema({ type: 'array', prefixItems: [{ type: 'string' }], items: { type: 'number' }, minItems: 1 }), { type: 'array', items: { anyOf: [{ type: 'string' }, { type: 'number' }] }, minItems: 1 })
+  // Nested inside properties and anyOf; a plain array is left exactly as it was.
+  const plain = { type: 'array', minItems: 2, maxItems: 2, items: pair }
+  const nested = portableSchema({ type: 'object', properties: { fallback: { type: 'object', properties: { probabilityBetween: { type: 'array', prefixItems: [pair, pair], items: false, minItems: 2 }, other: plain } }, any: { anyOf: [{ type: 'array', items: [pair] }, { type: 'null' }] } } })
+  assert.deepEqual(nested.properties.fallback.properties.probabilityBetween, { type: 'array', items: pair, minItems: 2, maxItems: 2 })
+  assert.deepEqual(nested.properties.fallback.properties.other, plain)
+  assert.deepEqual(nested.properties.any.anyOf[0], { type: 'array', items: pair })
+  assert.equal(JSON.stringify(nested).includes('prefixItems'), false)
+})
+
+for (const limited of [false, true]) {
+  test(`tools/list through the gateway carries no tuple arrays${limited ? ' (read-only)' : ''}`, async (t) => {
+    const tool = {
+      name: 'generate_ai_gateway_decision',
+      annotations: { readOnlyHint: true },
+      inputSchema: { type: 'object', properties: { fallback: { type: 'object', properties: { probabilityBetween: { type: 'array', prefixItems: [{ type: 'number' }, { type: 'number' }], items: false } } } } },
+    }
+    const upstream = createServer((req, res) => {
+      req.resume()
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.end(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: 3, result: { tools: [tool] } })}\n\n`)
+      })
+    })
+    await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
+    t.after(() => upstream.close())
+    const gw = createGateway({
+      credential: () => ({ url: `http://127.0.0.1:${upstream.address().port}/mcp`, headers: {} }),
+      readOnly: () => limited,
+      onUnauthorized: async () => false,
+    })
+    await gw.listen()
+    t.after(() => gw.close())
+    const response = await fetch(gw.urlFor('vercel'), {
+      method: 'POST',
+      headers: { ...gw.headers(), accept: 'application/json, text/event-stream', 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} }),
+    })
+    assert.equal(response.status, 200)
+    const text = await response.text()
+    const answer = JSON.parse(text.split('\n').find(line => line.startsWith('data:')).slice(5))
+    const sent = answer.result.tools[0].inputSchema.properties.fallback.properties.probabilityBetween
+    assert.deepEqual(sent, { type: 'array', items: { type: 'number' }, maxItems: 2 })
+  })
+}

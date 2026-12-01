@@ -44,6 +44,53 @@ const readAll = stream => new Promise((resolve, reject) => {
   stream.on('error', reject)
 })
 
+// [local] Some providers (Moonshot / Kimi, both the API and the Kimi Code plan) refuse a tool
+// whose schema uses tuple arrays: `prefixItems`, or `items` given as a list. The Vercel
+// connector sends its fixed-length pairs that way (e.g. `probabilityBetween`), and one such
+// tool fails every Kimi turn with "not a valid moonshot flavored json schema". Rewrite each
+// tuple as a plain array: `items` becomes the one shared entry schema (or an `anyOf` of the
+// distinct ones), and a closed tuple keeps its length as `maxItems`. Models that accepted the
+// tuple accept this too; argument checking stays with the server.
+const SCHEMA_MAPS = ['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas']
+const SCHEMA_LISTS = ['anyOf', 'oneOf', 'allOf']
+const SCHEMA_ONES = ['additionalProperties', 'not', 'if', 'then', 'else', 'contains', 'propertyNames', 'unevaluatedItems', 'unevaluatedProperties']
+
+export function portableSchema(node) {
+  if (node === null || typeof node !== 'object') return node
+  if (Array.isArray(node)) return node.map(portableSchema)
+  const out = { ...node }
+  for (const key of SCHEMA_MAPS) {
+    if (out[key] !== null && typeof out[key] === 'object' && !Array.isArray(out[key])) {
+      out[key] = Object.fromEntries(Object.entries(out[key]).map(([name, child]) => [name, portableSchema(child)]))
+    }
+  }
+  for (const key of SCHEMA_LISTS) if (Array.isArray(out[key])) out[key] = out[key].map(portableSchema)
+  for (const key of SCHEMA_ONES) if (out[key] !== null && typeof out[key] === 'object') out[key] = portableSchema(out[key])
+  const tuple = Array.isArray(out.prefixItems) ? out.prefixItems : Array.isArray(out.items) ? out.items : null
+  if (tuple !== null) {
+    // What may follow the listed entries: `items` (2020-12) or `additionalItems` (draft 7).
+    const rest = Array.isArray(out.prefixItems) ? out.items : out.additionalItems
+    const entries = tuple.map(portableSchema)
+    if (rest !== undefined && rest !== false && rest !== true) entries.push(portableSchema(rest))
+    const distinct = []
+    for (const entry of entries) if (!distinct.some(seen => JSON.stringify(seen) === JSON.stringify(entry))) distinct.push(entry)
+    delete out.prefixItems
+    delete out.additionalItems
+    if (rest === true || distinct.length === 0) out.items = {}
+    else out.items = distinct.length === 1 ? distinct[0] : { anyOf: distinct }
+    if (rest === false && typeof out.maxItems !== 'number') out.maxItems = tuple.length
+  } else if (out.items !== null && typeof out.items === 'object') {
+    out.items = portableSchema(out.items)
+  }
+  return out
+}
+
+const portableList = (result) => {
+  const tools = Array.isArray(result?.result?.tools) ? result.result.tools : null
+  if (tools === null) return result
+  return { ...result, result: { ...result.result, tools: tools.map(tool => tool?.inputSchema === undefined ? tool : { ...tool, inputSchema: portableSchema(tool.inputSchema) }) } }
+}
+
 export function createGateway({ credential, readOnly, onUnauthorized, log = () => {} }) {
   const nonce = randomBytes(24).toString('base64url')
   let server = null
@@ -192,7 +239,7 @@ export function createGateway({ credential, readOnly, onUnauthorized, log = () =
         try {
           const parsed = payload === null ? null : JSON.parse(payload)
           if (parsed !== null) {
-            const filtered = JSON.stringify(processList(id, parsed, true))
+            const filtered = JSON.stringify(portableList(processList(id, parsed, true)))
             out = isSse ? Buffer.from(`event: message\ndata: ${filtered}\n\n`) : Buffer.from(filtered)
           }
         } catch { /* pass the answer through unchanged */ }
@@ -263,15 +310,25 @@ export function createGateway({ credential, readOnly, onUnauthorized, log = () =
       upstream.pipe(res)
       return
     }
-    // Unfiltered tools/list: buffer to learn annotations, then send as-is.
+    // Unfiltered tools/list: buffer to learn annotations, then send it with portable schemas.
     const raw = await readAll(upstream)
+    let out = raw
     try {
       const isSse = String(upstream.headers['content-type'] ?? '').includes('text/event-stream')
       const payload = isSse ? sseMessage(raw.toString('utf8')) : raw.toString('utf8')
-      if (payload !== null) processList(id, JSON.parse(payload), false)
-    } catch { /* annotations stay as they were */ }
+      if (payload !== null) {
+        const parsed = JSON.parse(payload)
+        processList(id, parsed, false)
+        const portable = JSON.stringify(portableList(parsed))
+        if (portable !== JSON.stringify(parsed)) {
+          out = isSse ? Buffer.from(`event: message\ndata: ${portable}\n\n`) : Buffer.from(portable)
+          if (!isSse) heads['content-length'] = out.length
+          else delete heads['content-length']
+        }
+      }
+    } catch { out = raw /* annotations stay as they were; the answer passes unchanged */ }
     res.writeHead(upstream.statusCode ?? 502, heads)
-    res.end(raw)
+    res.end(out)
   }
 
   return {
