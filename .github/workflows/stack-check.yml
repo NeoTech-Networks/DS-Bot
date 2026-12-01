@@ -88,7 +88,8 @@ jobs:
           const suites = []
           let current = null
           let total = 0
-          const tag = /<(\/?)(testsuite|testcase|failure)\b([^>]*?)(\/?)>/g
+          // Attribute values may hold a raw ">" (test names like ">= check"), so a quoted value is read whole.
+          const tag = /<(\/?)(testsuite|testcase|failure)\b((?:[^>"]|"[^"]*")*?)(\/?)>/g
           for (let m; (m = tag.exec(xml));) {
             const [, close, name, attrs, self] = m
             if (name === 'testsuite') {
