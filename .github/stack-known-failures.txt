@@ -8,7 +8,7 @@
 # blank line between Telegram paragraphs; hand-back pointer; card gate in Bot-to-Bot turns;
 # answeredBy on card answers; sidebar inside the Harness sidebar (no slide spring); fresh-part
 # guard; pre-step fixture artifact; IM form-card timing (the card arrives, after the assertion).
-# Baseline: first Linux Stack check run on fork PR #40 (run 46737318810), keys re-read with the fixed tag regex.
+# Baseline: first Linux Stack check run on fork PR #40 (run 46737318810), keys re-read with the fixed tag regex; B10 steward back-off left out as timing-flaky.
 lint :: src/host/im/index.js :: eslint(no-unused-vars) :: Variable 'approvalOrigin' is declared but never used.
 test/bot-messages.test.js :: a joined request crosses a part switch and is handed back in the new part
 test/bot-messages.test.js :: a request from a name with brackets keeps its body when replayed after the current work
@@ -24,7 +24,6 @@ test/claude-no-result.test.js :: claude: retries stream, ask, and maintain when 
 test/claude-no-result.test.js :: claude: slow tool_use, Stop hooks, and max_tokens auto-continue do not trigger fallback early (#2382)
 test/context-amnesia.test.js :: noteAttempts keeps substantial truncated partial note when retries hit max-tokens, prefers non-truncated partial, and askSteward lowers reasoning effort
 test/context-amnesia.test.js :: partLines flushes replies past page cap, askSteward scans past 2 pages on tool-heavy turns, and historyEntry keeps schedules
-test/context-pr1-durability.test.js :: B10: repeated idle turns when canMakeRoom is false back off instead of calling steward every turn
 test/context-pr2-local-agents.test.js :: Claude Code writes long system prompts to a temp file via --append-system-prompt-file and cleans up on exit
 test/context-pr2-local-agents.test.js :: D2: ACP, Codex, and Claude resume loss throw LOCAL_AGENT_SESSION_LOST (no silent replay) and parts.js switches with fallback=runtime-lost
 test/context-pr3-runtime.test.js :: L2: Codex and Claude receive instructions via their native channel without duplicating them in replay prompt, while ACP keeps prompt instructions
