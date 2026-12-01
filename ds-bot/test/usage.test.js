@@ -427,6 +427,39 @@ test('a cold Session seals at its checkpoint watermark and is read again once it
   assert.equal(reads, 4)
 })
 
+test('an empty cold Session is marked once and not read again until its listing moves', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 10 * HOUR })
+  const logVoid = []
+  const { call, ctx, stop } = start(undefined, { logsExtra: { 's-void': logVoid } })
+  t.after(stop)
+  let reads = 0
+  const projections = ctx.sessionController.projections
+  ctx.sessionController.projections = async (request) => {
+    if (request.sessionId === 's-void') reads += 1
+    return request.sessionId === 's-void' ? { asOfSeq: logVoid.length - 1, values: {} } : projections(request)
+  }
+  let watermark = -1
+  ctx.sessionController.list = async () => ({
+    items: [{ sessionId: 's-void', agentAvailable: false, running: false, projections: { kind: 'cached', asOfSeq: watermark, values: {} } }],
+  })
+  const scan = async () => {
+    t.mock.timers.tick(60_000)
+    return (await call('usage', { timeZone: 'Asia/Shanghai' })).value
+  }
+  await call('usage', { timeZone: 'Asia/Shanghai' })
+  assert.equal(reads, 1)
+  // Before the fix an empty Session left no mark, so every scan read it again.
+  await scan()
+  await scan()
+  assert.equal(reads, 1)
+  // It gained events and its checkpoint moved: read again, and its calls count.
+  logVoid.push({ ...header('kimi', 'k3'), seq: 0 }, { ...message(1, 0, usage(9, 1), 2 * HOUR), seq: 1 })
+  watermark = 1
+  const view = await scan()
+  assert.equal(reads, 2)
+  assert.equal(totals(view)['other/chat'], 10)
+})
+
 // The ledger of the previous version has no seal watermark; it is kept, not rebuilt.
 test('a ledger from the previous version keeps its metered calls and gains the seal watermark', async (t) => {
   const first = start()
