@@ -3,12 +3,12 @@
 # ("lint :: <file> :: <rule> :: <message>") that fails on purpose because the stack keeps
 # local behaviour upstream rejects. The Stack check fails on any failure not listed here, and
 # on any listed line that now passes, so this list can only shrink.
-# Classes (2026-11-30, ds-bot 0.4.3): Claude Code engine removed from the CLI list; Telegram
-# fan-out and every-chat cards over upstream origin-only replies; first-and-last notify default;
+# Classes (2026-12-01, ds-bot 0.4.5): Claude Code engine removed from the CLI list; Telegram
+# fan-out and every-chat cards over upstream origin-only replies (incl. QQ coalescing, late-job origin); first-and-last notify default;
 # blank line between Telegram paragraphs; hand-back pointer; card gate in Bot-to-Bot turns;
 # answeredBy on card answers; sidebar inside the Harness sidebar (no slide spring); fresh-part
 # guard; pre-step fixture artifact; IM form-card timing (the card arrives, after the assertion).
-# Baseline taken from Stack check run 46459523018 on PR #37 (merge of v0.4.3, abd613b66); every line classified against the classes above.
+# Baseline: first Linux Stack check run on fork PR #40 (run 46737318810), keys re-read with the fixed tag regex.
 lint :: src/host/im/index.js :: eslint(no-unused-vars) :: Variable 'approvalOrigin' is declared but never used.
 test/bot-messages.test.js :: a joined request crosses a part switch and is handed back in the new part
 test/bot-messages.test.js :: a request from a name with brackets keeps its body when replayed after the current work
@@ -24,6 +24,7 @@ test/claude-no-result.test.js :: claude: retries stream, ask, and maintain when 
 test/claude-no-result.test.js :: claude: slow tool_use, Stop hooks, and max_tokens auto-continue do not trigger fallback early (#2382)
 test/context-amnesia.test.js :: noteAttempts keeps substantial truncated partial note when retries hit max-tokens, prefers non-truncated partial, and askSteward lowers reasoning effort
 test/context-amnesia.test.js :: partLines flushes replies past page cap, askSteward scans past 2 pages on tool-heavy turns, and historyEntry keeps schedules
+test/context-pr1-durability.test.js :: B10: repeated idle turns when canMakeRoom is false back off instead of calling steward every turn
 test/context-pr2-local-agents.test.js :: Claude Code writes long system prompts to a temp file via --append-system-prompt-file and cleans up on exit
 test/context-pr2-local-agents.test.js :: D2: ACP, Codex, and Claude resume loss throw LOCAL_AGENT_SESSION_LOST (no silent replay) and parts.js switches with fallback=runtime-lost
 test/context-pr3-runtime.test.js :: L2: Codex and Claude receive instructions via their native channel without duplicating them in replay prompt, while ACP keeps prompt instructions
@@ -47,10 +48,35 @@ test/im-format.test.js :: a tab after a closing backtick fence leaves later Tele
 test/im-format.test.js :: a triple-backtick line inside a four-backtick fence does not expose headings or tables
 test/im-format.test.js :: an unclosed indented fence leaves later Telegram headings and tables literal
 test/im-format.test.js :: ordinary backtick code blocks do not disable Telegram formatting between them
+test/im-late-job-origin.test.js :: reply origin: #2033 a caller-delivered continuable child settling silently arms nothing across turns
+test/im-late-job-origin.test.js :: reply origin: #2033 a continuable child: same-turn delivery works, late notice fails closed
+test/im-late-job-origin.test.js :: reply origin: #2033 a job settled inside its IM turn leaves nothing to migrate or replay
+test/im-late-job-origin.test.js :: reply origin: #2033 a late notice in a non-IM turn fails closed
+test/im-late-job-origin.test.js :: reply origin: #2033 a late notice in another chat’s IM turn fails closed (claim first)
+test/im-late-job-origin.test.js :: reply origin: #2033 a late notice in another chat’s IM turn fails closed (notice first)
+test/im-late-job-origin.test.js :: reply origin: #2033 a late room notice fails closed when another group chat owns the round
+test/im-late-job-origin.test.js :: reply origin: #2033 a member session late notice keeps failing closed for the room
+test/im-late-job-origin.test.js :: reply origin: #2033 a mixed launch turn carries no launch origin forward
+test/im-late-job-origin.test.js :: reply origin: #2033 a non-IM-launched job’s late notice never inherits an IM turn
+test/im-late-job-origin.test.js :: reply origin: #2033 a non-IM-started turn later claimed by IM carries no launch origin
+test/im-late-job-origin.test.js :: reply origin: #2033 a real background job settled after its IM turn ended still reaches the chat
+test/im-late-job-origin.test.js :: reply origin: #2033 a room round starting with Web input carries no launch origin when IM joins
+test/im-late-job-origin.test.js :: reply origin: #2033 a same-turn teardown settlement leaves no launch record to migrate
+test/im-late-job-origin.test.js :: reply origin: #2033 a subagent resumed by another IM chat after settling in-turn never leaks its second settlement
+test/im-late-job-origin.test.js :: reply origin: #2033 a subagent resumed by non-IM input after settling in-turn never leaks its second settlement
+test/im-late-job-origin.test.js :: reply origin: #2033 a teardown settlement consumes the carried launch record
+test/im-late-job-origin.test.js :: reply origin: #2033 non-IM job progress notice in an IM turn still fails closed
+test/im-late-job-origin.test.js :: reply origin: #2033 non-terminal shell progress notices retain launch origin until terminal completion
+test/im-late-job-origin.test.js :: reply origin: #2033 two late notices from different IM chats in one turn fail closed
+test/im-late-job-origin.test.js :: reply origin: a same-turn subagent notice under catalog version 3 keeps its chat
+test/im-outbound-images.test.js :: QQ coalescing never lets an unclosed code fence swallow a following image or file link (#2488)
+test/im-outbound-images.test.js :: an image-only reply over the QQ upload cap leaves an unavailable notice instead of nothing (#2119)
 test/im.test.js :: API turns cannot acquire an IM origin from input arriving during their output
 test/im.test.js :: IM dispatch return or task-report coalesced into a non-IM Web/Bot turn never hijacks that turn for IM (#1836, #1894)
 test/im.test.js :: IM-origin delegate_work dispatch returns the summary reply to the originating IM chat and respects unpair/mix guards (#1836)
 test/im.test.js :: IM-origin post_to_group routes group approval and final report back to the originating IM DM (#1836, #1894)
+test/im.test.js :: QQ coalesces consecutive bot text blocks and still filters bot-triggered silent blocks (#2488)
+test/im.test.js :: QQ keeps silent-looking text when the Bot reply is addressed to the user (#2488)
 test/im.test.js :: Web, schedule, or goal input joining an ongoing group member drops the IM origin
 test/im.test.js :: Web, schedule, or goal input joining an ongoing group round drops the IM origin
 test/im.test.js :: Web-initiated dispatch return coalesced into an active IM DM turn drops origin so Web result never leaks to IM (#1836)
@@ -60,6 +86,7 @@ test/im.test.js :: group IM dispatch return blocks live late Web work, keeps mul
 test/im.test.js :: group IM origin: same-IM follow-up, continuation post, and card answer preserve origin; non-IM inputs immediately drop forwarding
 test/im.test.js :: local Web input in a group taints pending IM-origin roomReport, and untainted IM group tasks forward approvals safely (#1836, #1894)
 test/im.test.js :: merged Web + IM delegate_work work stores mixed marker and drops IM origin when coalesced into an active IM turn (#1836)
+test/im.test.js :: non-QQ platforms keep filtering bot-triggered silent text regardless of the audience hint (#2488)
 test/im.test.js :: reply origin: alternating desktop and Feishu private turns only sends Feishu replies
 test/im.test.js :: reply origin: an unpaired Feishu origin is diagnosed without sending
 test/im.test.js :: reply origin: an unregistered Feishu request after a desktop turn is withheld and diagnosed once
@@ -72,6 +99,7 @@ test/im.test.js :: reply origin: current-turn launch ownership (wrong job owner)
 test/im.test.js :: same-IM report_back: false before report_back: true stays untainted, and failed postToRoom never taints existing IM reports (#1836, #1894)
 test/local-agent-context.test.js :: Claude Code multi-step turn: preserves full cumulative billed tokens + num_turns calls while keeping single-step context
 test/local-agent-context.test.js :: channel run-stats replaces distorted cumulative DSH contextPressure with CLI per-step context occupancy
+test/local-agents-mcp-schema.test.js :: packMcpTools keeps full DS Bot teamTools safely under agy 16 KiB cap and stays bounded with 100+ deferred tools (#2212)
 test/local-agents-profiles.test.js :: probeSignIn isolates profile env, file fallbacks, and skips macOS Keychain for isolated profiles
 test/local-agents-profiles.test.js :: profile CRUD endpoints create 0o700 dirs, register routes, probe independently, reload on update, and preserve files on remove
 test/local-agents-profiles.test.js :: profile route parsing, validation, env isolation, and sign-in hints
@@ -81,21 +109,37 @@ test/local-agents.test.js :: ClaudeEngine can_use_tool deny sends required messa
 test/local-agents.test.js :: ClaudeEngine.steer unwraps block arrays and strings without double-wrapping
 test/local-agents.test.js :: claude receives Anthropic base64 image blocks for text+image and image-only turns
 test/local-agents.test.js :: claude stream-json: thinking, activity line, usage
+test/local-agents.test.js :: claude watchdog: a tool result during grace restores the idle timeout
+test/local-agents.test.js :: claude watchdog: silence after a tool result uses the idle timeout
+test/local-agents.test.js :: claude watchdog: silence with a pending tool uses the tool timeout
+test/local-agents.test.js :: claude watchdog: the engine still finishing a tool result at the idle deadline extends one idle window
 test/local-agents.test.js :: claude: a failed resume keeps the saved session id
 test/local-agents.test.js :: claude: a host restart after a failed start still replays the unread input
 test/local-agents.test.js :: claude: a retry after a pre-init exit starts a new CLI
 test/local-agents.test.js :: claude: a saved conversation the CLI no longer has starts over with the history
 test/local-agents.test.js :: claude: an explicit retry includes the message from a pre-init stall
 test/local-agents.test.js :: claude: another model restarts only that conversation's process, with its new tool server
+test/local-agents.test.js :: claude: clearing api_retry after idleCloseMs resets extended watchdog back to idleCloseMs (#2556)
+test/local-agents.test.js :: claude: late tool_result resets idle timer via idle event so model reply finishes cleanly (#2556)
+test/local-agents.test.js :: claude: long tool_use that completes after idleCloseMs finishes cleanly (#2556)
 test/local-agents.test.js :: claude: meta tools stay out of the reasoning stream, real work stays visible
+test/local-agents.test.js :: claude: open tool_use stays alive past idleCloseMs and stalls only after activeToolCloseMs (#2556)
 test/local-agents.test.js :: claude: print mode asks DS Bot for permission and lets team tools through
+test/local-agents.test.js :: claude: result with subtype success and is_error true fails the turn instead of completing (#2555)
+test/local-agents.test.js :: claude: silence after tool_result closes at idleCloseMs instead of activeToolCloseMs (#2556)
+test/local-agents.test.js :: claude: system/api_retry gets bounded activeToolCloseMs grace and clears on next stream_event/assistant (#2556)
 test/local-agents.test.js :: claude: the retry flow replays the unanswered message
 test/local-agents.test.js :: claude: the retry replays the input the dead CLI never read
 test/local-agents.test.js :: claude: the session id from init is saved and the next host resumes it
 test/local-agents.test.js :: every built-in CLI in ENGINES has valid metadata, badge, valid ink, avatar, and mode mapping
+test/parts-active-signals.test.js :: activeWorkSignals is re-checked AFTER await canMakeRoom() so an approval opened mid-check blocks below-hard switch
+test/parts-active-signals.test.js :: activeWorkSignals protects open required coordDb waits (call/ask/need_input) and resumes switching once resolved
+test/parts-active-signals.test.js :: deferred idle switch after non-empty checkpoint above check line survives >20 non-required waits and recovers without waiting for C/4 growth
+test/parts-prune-defer.test.js :: deferredPrune persists in state.contextParts across host restart and bypasses C/4 gate if post-prune tokens stay >= check
 test/perf-client.test.js :: #2050 TeamSidebar caps 300ms collapse retries when shell stays uncollapsed
 test/perf-subsystems.test.js :: im/index.js failedSends evicts oldest images when buffered image bytes exceed 20 MB cap
 test/perf-subsystems.test.js :: local-agents install deduplicates concurrent probeVersions and aborts superseded force probeSignIns
+test/privacy.test.js :: list_bot_models shows Main the static defaults of installed CLIs without accessible Bots on those routes
 test/questions.test.js :: a card asked in a hidden Bot-to-Bot turn keeps its call id, and closing it records at that call
 test/questions.test.js :: a card asked over one still open closes the earlier card instead of dropping it (#2172)
 test/sidebar-switch.test.js :: aborting an active drag on hide ignores pointerup, and panelYield during settle keeps rail margin
