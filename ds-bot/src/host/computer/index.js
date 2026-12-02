@@ -302,7 +302,7 @@ export function install(rt) {
   }
 
   // ---- Masking: who sees the tools ----
-  const denyNames = agent => (typeof ctx.tools?.schemas === 'function' ? ctx.tools.schemas(agent) : [])
+  const denyNames = agent => (typeof ctx.tools?.definitions === 'function' ? ctx.tools.definitions(agent) : typeof ctx.tools?.schemas === 'function' ? ctx.tools.schemas(agent) : [])
     .map(schema => schema.name).filter(name => isComputerTool(name))
   const maskable = agent => {
     const id = agent?.session?.id ?? agent?.id

@@ -2088,7 +2088,7 @@ Reason: ${why}` : ''}`
       if (prefixes.length === 0 && (held.connectorLifts?.length ?? 0) === 0 && (held.connectorDenied?.size ?? 0) === 0) return
       // schemas(agent) omits tools our current mask already hid. Keep those names
       // while computing the next mask, or the next tools/change would lift it.
-      const served = new Set([...ctx.tools.schemas(agent).map(schema => schema.name), ...(held.connectorDenied ?? [])])
+      const served = new Set([...(typeof ctx.tools.definitions === 'function' ? ctx.tools.definitions(agent) : ctx.tools.schemas(agent)).map(schema => schema.name), ...(held.connectorDenied ?? [])])
       // One restrict() per connector: one per tool would take the scope once for each.
       // A tool two prefixes match is denied once, by the first prefix that names it.
       const deny = new Set()
@@ -2173,7 +2173,7 @@ Reason: ${why}` : ''}`
 
       if (typeof agent.ctx?.tools?.restrict !== 'function' || typeof ctx.tools?.schemas !== 'function') return
       if (prefixes.length === 0 && exact.length === 0 && (held.pluginLifts?.length ?? 0) === 0 && (held.pluginDenied?.size ?? 0) === 0) return
-      const served = new Set([...ctx.tools.schemas(agent).map(schema => schema.name), ...(held.pluginDenied ?? [])])
+      const served = new Set([...(typeof ctx.tools.definitions === 'function' ? ctx.tools.definitions(agent) : ctx.tools.schemas(agent)).map(schema => schema.name), ...(held.pluginDenied ?? [])])
       const deny = new Set()
       for (const name of exact) {
         if (served.has(name) && !held.added?.has(name)) deny.add(name)
@@ -2224,7 +2224,7 @@ Reason: ${why}` : ''}`
     if (!isTask && (held.taskGlobalLifts?.length ?? 0) === 0 && (held.taskGlobalDenied?.size ?? 0) === 0) return
     maskingTaskGlobals.add(agent)
     try {
-      const served = new Set([...ctx.tools.schemas(agent).map(schema => schema.name), ...(held.taskGlobalDenied ?? [])])
+      const served = new Set([...(typeof ctx.tools.definitions === 'function' ? ctx.tools.definitions(agent) : ctx.tools.schemas(agent)).map(schema => schema.name), ...(held.taskGlobalDenied ?? [])])
       const deny = new Set()
       if (isTask) {
         for (const name of TASK_HIDDEN_GLOBAL_TOOLS) {
@@ -2318,7 +2318,7 @@ Reason: ${why}` : ''}`
     held.agent = agent
     scoped.set(id, held)
     if (held.restricted !== true && typeof agent.ctx?.tools?.restrict === 'function') {
-      maskHiddenTools(agent, held, new Set(ctx.tools.schemas(agent).map(schema => schema.name)))
+      maskHiddenTools(agent, held, new Set((typeof ctx.tools.definitions === 'function' ? ctx.tools.definitions(agent) : ctx.tools.schemas(agent)).map(schema => schema.name)))
     }
     maskTaskGlobalTools(agent, held)
     maskConnectorTools(agent, held)
