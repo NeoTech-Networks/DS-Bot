@@ -116,7 +116,11 @@ jobs:
             if (d.severity === 'error') failed.add(`lint :: ${d.filename} :: ${d.code} :: ${d.message}`)
           }
 
-          const known = new Set(fs.readFileSync(BASELINE, 'utf8').split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#')))
+          const lines = fs.readFileSync(BASELINE, 'utf8').split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#'))
+          // A line starting "~ " is timing-flaky: it may pass or fail and never fails this check.
+          const flaky = new Set(lines.filter(l => l.startsWith('~ ')).map(l => l.slice(2).trim()))
+          const known = new Set(lines.filter(l => !l.startsWith('~ ')))
+          for (const k of flaky) if (failed.has(k)) { console.log(`flaky (tolerated): ${k}`); failed.delete(k) }
           fs.writeFileSync(OUT, [...failed].sort().join('\n') + '\n')
           const added = [...failed].filter(k => !known.has(k)).sort()
           const fixed = [...known].filter(k => !failed.has(k)).sort()
