@@ -190,6 +190,12 @@ function addTo(groups, row) {
 // for a cold Session, keyed by its persisted file revision and/or cached projection watermark.
 const sealFields = seal => ({ sealed: seal !== undefined, listed: seal?.listed ?? null, revision: seal?.revision ?? null })
 
+// The JSONL store's revision is `dev:ino:size:mtimeNs:ctimeNs`; an old-format (v2/v3) file
+// appends a hash over EVERY session file's stat, which moves whenever any Session writes.
+// Usage only depends on the file itself, so the corpus part is dropped; otherwise each scan
+// re-reads every unchanged old-format log (2026-12-01: 962 files).
+const fileRevisionOf = revision => (typeof revision === 'string' && revision !== '' ? revision.split(':').slice(0, 5).join(':') : null)
+
 function sealChanged(mark, seal) {
   const next = sealFields(seal)
   return mark.sealed !== next.sealed || mark.listed !== next.listed || mark.revision !== next.revision
@@ -716,7 +722,7 @@ export function install(rt) {
           return Array.isArray(raw) ? raw : []
         }
         const through = hasCursor ? obs.cursor : (readEvents().at(-1)?.seq ?? -1)
-        const obsRevision = typeof obs?.revision === 'string' && obs.revision !== '' ? obs.revision : null
+        const obsRevision = fileRevisionOf(obs?.revision)
         // Never seal a session that became live mid-read; for cold reads, pin the exact snapshot revision.
         const effectiveSeal = obs?.source === 'live'
           ? undefined
@@ -938,7 +944,8 @@ export function install(rt) {
         const id = snap?.header?.id
         if (typeof id !== 'string' || id === '') continue
         persistedIds.add(id)
-        if (typeof snap.revision === 'string' && snap.revision !== '') persistedRevisions.set(id, snap.revision)
+        const revision = fileRevisionOf(snap.revision)
+        if (revision !== null) persistedRevisions.set(id, revision)
       }
       const stored = book.owners()
       const owners = liveOwners(listed, stored)
