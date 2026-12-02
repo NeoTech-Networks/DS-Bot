@@ -123,6 +123,33 @@ export function toolSchemasOf(ctx, agent) {
   return projected
 }
 
+// The names (as `{ name }` entries) an Agent is served, with the same
+// `undefined` rules as toolSchemasOf(). Masks re-run for every scoped Agent on
+// each tools/change and need names only, so this reads `tools.definitions()`
+// first: `schemas()` deep-clones every schema (~970 with the connector
+// catalog), which stalled the desktop host ~20 s per Agent unload.
+export function toolNamesOf(ctx, agent) {
+  const tools = ctx?.tools
+  const enumerate = typeof tools?.definitions === 'function' ? () => tools.definitions(agent)
+    : typeof tools?.getAll === 'function' ? () => tools.getAll(agent)
+      : typeof tools?.schemas === 'function' ? () => tools.schemas(agent)
+        : undefined
+  if (enumerate === undefined) return undefined
+  let entries
+  try {
+    entries = enumerate()
+  } catch {
+    return undefined
+  }
+  if (!Array.isArray(entries)) return undefined
+  if (entries.length === 1 && entries[0] !== null && typeof entries[0] === 'object' && entries[0]?.name === 'run_code') return undefined
+  const named = []
+  for (const entry of entries) {
+    if (entry !== null && typeof entry === 'object' && typeof entry.name === 'string') named.push({ name: entry.name })
+  }
+  return named
+}
+
 // Probe a finite set of tool names when bulk enumeration is unavailable (e.g. a
 // PTC-rooted host whose bulk list exposes only `run_code`), preserving per-Agent
 // scoping and restrictions (#2553). DSH 0.2.3 renamed the registration lookup:
@@ -2297,7 +2324,7 @@ Reason: ${why}` : ''}`
       // Prefix matching enumerates what the Agent serves; a host whose tools service
       // offers no enumeration (DSH 0.2.3 renamed schemas() to getAll(), and a PTC-rooted
       // host may refuse the read) cannot be prefix-masked, but must never crash (#2553).
-      const schemas = toolSchemasOf(ctx, agent)
+      const schemas = toolNamesOf(ctx, agent)
       // The enumeration omits tools our current mask already hid. Keep those names
       // while computing the next mask, or the next tools/change would lift it.
       const served = schemas === undefined ? undefined
@@ -2396,7 +2423,7 @@ Reason: ${why}` : ''}`
 
       if (typeof agent.ctx?.tools?.restrict !== 'function') return
       if (prefixes.length === 0 && exact.length === 0 && (held.pluginLifts?.length ?? 0) === 0 && (held.pluginDenied?.size ?? 0) === 0) return
-      const schemas = toolSchemasOf(ctx, agent)
+      const schemas = toolNamesOf(ctx, agent)
       // Exact-name denials fail closed when the host cannot enumerate (#2553):
       // they are applied blind (a name nothing serves fails without effect),
       // and old restrictions are lifted when the rules clear, whether
@@ -2465,7 +2492,7 @@ Reason: ${why}` : ''}`
     if (!isTask && (held.taskGlobalLifts?.length ?? 0) === 0 && (held.taskGlobalDenied?.size ?? 0) === 0) return
     maskingTaskGlobals.add(agent)
     try {
-      const schemas = toolSchemasOf(ctx, agent)
+      const schemas = toolNamesOf(ctx, agent)
       // Exact-name denials fail closed when the host cannot enumerate (#2553):
       // the known hidden names are denied blind — names the Agent never serves,
       // or its own scope registrations, fail one at a time without effect — and
@@ -2519,7 +2546,7 @@ Reason: ${why}` : ''}`
           && (held.hiddenChecked !== true || (held.hiddenPending?.size ?? 0) > 0)) {
           try {
             const served = held.hiddenChecked !== true
-              ? (() => { const schemas = toolSchemasOf(ctx, held.agent); return schemas === undefined ? undefined : new Set(schemas.map(schema => schema.name)) })()
+              ? (() => { const schemas = toolNamesOf(ctx, held.agent); return schemas === undefined ? undefined : new Set(schemas.map(schema => schema.name)) })()
               : undefined
             maskHiddenTools(held.agent, held, served)
           } catch (error) { rt.warn('ds-bot: hidden tool mask failed: %s', error) }
@@ -2633,7 +2660,7 @@ Reason: ${why}` : ''}`
     shadowHiddenContexts(agent, held)
     if (typeof agent.ctx?.tools?.restrict === 'function') {
       if (held.hiddenChecked !== true) {
-        const schemas = toolSchemasOf(ctx, agent)
+        const schemas = toolNamesOf(ctx, agent)
         maskHiddenTools(agent, held, schemas === undefined ? undefined : new Set(schemas.map(schema => schema.name)))
       } else if ((held.hiddenPending?.size ?? 0) > 0) {
         maskHiddenTools(agent, held, undefined)
