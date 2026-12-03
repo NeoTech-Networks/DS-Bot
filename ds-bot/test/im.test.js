@@ -6805,3 +6805,90 @@ test('a typed 2 declines the newest skill update, and one answered in the app se
   await s.flush()
   assert.equal(s.fake.edited.length, edited + 1)
 })
+
+// [2026-12-03 local] Telegram topics: each topic is a chat of its own ("<chat>#<topic>"),
+// talking to the one conversation its parent chat is bound to.
+const topicChat = (parent, id, name, kind = 'direct') => ({ key: `${parent}#${id}`, kind, title: `${parent} / ${name}`, parent, thread: { id, name } })
+const tm = (s, senderId, chat, text, extra = {}) => s.fake.handlers.onMessage({ chat, sender: { id: senderId, name: `User ${senderId}` }, text, ...extra })
+const topicSetup = async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  return { s, conn, one }
+}
+
+test('telegram topics: two topics reach the same Bot conversation, each tagged with its topic', async (t) => {
+  const { s, one } = await topicSetup(t)
+  await dm(s, 'u1', 'plain chat')
+  await tm(s, 'u1', topicChat('dm-u1', 5, 'Alpha'), 'job A')
+  await tm(s, 'u1', topicChat('dm-u1', 6, 'Beta'), 'job B')
+  assert.deepEqual(s.prompts.map(prompt => prompt.sessionId), ['a', 'a', 'a'])
+  assert.deepEqual(s.prompts[0].content, [{ type: 'text', text: 'plain chat' }], 'a chat without topics is untouched')
+  assert.deepEqual(s.prompts[1].content, [{ type: 'text', text: '[Telegram topic: Alpha]\njob A' }])
+  assert.deepEqual(s.prompts[2].content, [{ type: 'text', text: '[Telegram topic: Beta]\njob B' }])
+  assert.equal(one.chats['dm-u1#5'].parent, 'dm-u1')
+  assert.equal(one.chats['dm-u1'].parent, undefined)
+})
+
+test('telegram topics: a reply goes back to the topic whose message started the turn', async (t) => {
+  const { s } = await topicSetup(t)
+  await dm(s, 'u1', 'plain chat')
+  await tm(s, 'u1', topicChat('dm-u1', 5, 'Alpha'), 'job A')
+  s.imTurn('a')
+  s.fake.sent.length = 0
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'answer A' }] } })
+  await s.flush()
+  assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['dm-u1#5', 'answer A']], 'once, in topic A only')
+  s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await tm(s, 'u1', topicChat('dm-u1', 6, 'Beta'), 'job B')
+  s.imTurn('a')
+  s.fake.sent.length = 0
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'answer B' }] } })
+  await s.flush()
+  assert.deepEqual(s.fake.sent.map(entry => [entry.chat.key, entry.text]), [['dm-u1#6', 'answer B']])
+})
+
+test('telegram topics: a card goes once, to the chat itself, not to every topic', async (t) => {
+  const { s } = await topicSetup(t)
+  await dm(s, 'u1', 'plain chat')
+  await tm(s, 'u1', topicChat('dm-u1', 5, 'Alpha'), 'job A')
+  await tm(s, 'u1', topicChat('dm-u1', 6, 'Beta'), 'job B')
+  s.fake.sent.length = 0
+  await s.rt.teamTools.find(tool => tool.name === 'ask_user').execute({ question: 'Which route?', options: [{ label: 'A' }, { label: 'B' }] }, { agent: { id: 'a' }, concludeTurn() {} })
+  await waitFor(() => s.fake.sent.some(entry => /Which route\?/.test(entry.text ?? '')))
+  await s.flush()
+  const cards = s.fake.sent.filter(entry => /Which route\?/.test(entry.text ?? ''))
+  assert.deepEqual(cards.map(entry => entry.chat.key), ['dm-u1'])
+})
+
+test('telegram topics: with no plain chat, a card goes to the topic that spoke last', async (t) => {
+  const { s } = await topicSetup(t)
+  await tm(s, 'u1', topicChat('dm-u1', 5, 'Alpha'), 'job A')
+  await delay(5)
+  await tm(s, 'u1', topicChat('dm-u1', 6, 'Beta'), 'job B')
+  s.fake.sent.length = 0
+  await s.rt.teamTools.find(tool => tool.name === 'ask_user').execute({ question: 'Which way?', options: [{ label: 'A' }, { label: 'B' }] }, { agent: { id: 'a' }, concludeTurn() {} })
+  await waitFor(() => s.fake.sent.some(entry => /Which way\?/.test(entry.text ?? '')))
+  await s.flush()
+  assert.deepEqual(s.fake.sent.filter(entry => /Which way\?/.test(entry.text ?? '')).map(entry => entry.chat.key), ['dm-u1#6'])
+})
+
+test('telegram topics: a group topic follows its group binding, and /stop in a topic stops the Bot', async (t) => {
+  const { s, one } = await topicSetup(t)
+  one.chats.g1 = { kind: 'group', title: 'Group One', target: { roomId: 'r1' }, at: 1 }
+  await s.rt.save()
+  await gm(s, 'u1', 'hello topic', { chat: topicChat('g1', 7, 'Deploys', 'group') })
+  assert.equal(s.prompts.length, 1, 'not "this group is not bound yet"')
+  assert.equal(s.prompts[0].sessionId, 'r1')
+  assert.deepEqual(s.prompts[0].content, [{ type: 'text', text: '[Telegram topic: Deploys]\nhello topic' }])
+  let stopped
+  s.rt.stopChat = async (botId) => { stopped = botId; return true }
+  s.fake.sent.length = 0
+  await tm(s, 'u1', topicChat('dm-u1', 5, 'Alpha'), '/stop')
+  assert.equal(stopped, 'a')
+  assert.equal(s.prompts.length, 1, 'the command is not sent to the Bot')
+  assert.equal(s.fake.sent.at(-1)?.chat.key, 'dm-u1#5', 'the stop notice answers in the topic')
+})
