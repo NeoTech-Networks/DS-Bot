@@ -881,6 +881,7 @@ export function install(rt) {
   const SCHEDULER_RETRY_INITIAL_MS = 2_000
   const SCHEDULER_RETRY_MAX_MS = 10_000
   const SCHEDULER_RECONCILE_INTERVAL_MS = 10_000
+const STALE_RUNNING_WORK_MS = 10 * 60_000
   let disposed = false
   let pumping = null
   let pendingPumpAll = false
@@ -1209,6 +1210,35 @@ export function install(rt) {
     return busy
   }
 
+  // [2026-12-03 local] A work left `running` with no claim in this process and nothing
+  // live on its Session never ends on its own: `claimReady` skips `running` works, so every
+  // order queued behind it waits forever (force-killed restarts and lost claims left 12
+  // works like that, 2026-11-30 to 12-02). Once it has sat that way a while, it goes back
+  // in the queue; its unread rows are delivered, or a foreground work with none goes idle.
+  const releaseStaleRunningWorks = (coordDb) => {
+    if (typeof coordDb.listStaleRunningWorks !== 'function') return 0
+    const olderThanMs = rt.staleRunningWorkMs ?? STALE_RUNNING_WORK_MS
+    let released = 0
+    for (const work of coordDb.listStaleRunningWorks({ olderThanMs })) {
+      // Group relay works are settled by groups.js, never requeued into raw dispatch.
+      if (work.kind === 'room_work' && work.originKind === 'group') continue
+      if (typeof work.claimOwner === 'string' && work.claimOwner.startsWith('groups:')) continue
+      if (stoppingWorkIds.has(work.workId) || activeWorkClaims.has(work.workId)) continue
+      const sessionId = rt.resolveLogicalSession?.(work.logicalAddress) ?? work.sessionId
+      if (sessionId && (activeClaims.get(sessionId)?.workId === work.workId
+        || isSessionTurnLive(sessionId)
+        || (rt.runningJobs?.(sessionId)?.length ?? 0) > 0
+        || rt.hasSubagents?.(sessionId) === true
+        || rt.waitsForApproval?.(sessionId) === true)) continue
+      const result = coordDb.requeueInterruptedWork(work.workId, { reason: 'stale_running_no_claim' })
+      if (!result.requeued) continue
+      released += 1
+      const minutes = Math.round((Date.now() - (work.claimedAt ?? work.updatedAt ?? Date.now())) / 60_000)
+      rt.warn?.('ds-bot: released work %s (%s, %s) stuck running for %d min with no live turn', work.workId, work.botId, work.kind, minutes)
+    }
+    return released
+  }
+
   // Level-triggered runtime reconciler: scans SQLite directly for invariants that
   // edge-triggered events can miss (stale required waits on active works, missing ready
   // rows, unblocked unread inbox items, and stale in-memory activeClaims) and pumps the
@@ -1227,6 +1257,14 @@ export function install(rt) {
           rt.warn?.('ds-bot: runtime coordination reconcile failed: %s', error?.message ?? error)
         }
         return { swept: 0, kicked: false }
+      }
+    }
+    try {
+      const released = releaseStaleRunningWorks(coordDb)
+      if (released > 0) healed = { ...healed, swept: (healed.swept ?? 0) + released, releasedRunning: released }
+    } catch (error) {
+      if (!disposed && error?.code !== 'coordination/closed') {
+        rt.warn?.('ds-bot: releasing stale running works failed: %s', error?.message ?? error)
       }
     }
     let hasReady = false

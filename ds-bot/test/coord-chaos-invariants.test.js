@@ -987,3 +987,107 @@ describe('Coordination core stabilization & seeded chaos invariants (#2808)', ()
     }
   })
 })
+
+// [2026-12-03 local] A work left `running` with no claim in this process and nothing live on
+// its Session (a claim from a killed process, or one this process lost) blocked its Bot's
+// whole queue until someone pressed Stop. The runtime reconciler now puts it back in the queue.
+describe('stale running works are released by the runtime reconciler', () => {
+  const strandedForeground = (db, env, { botId = 'main', sessionId = 'sess-main' } = {}) => {
+    env.ensureSession(sessionId)
+    env.logicalToSession.set(`foreground:${botId}`, sessionId)
+    const { work: fg } = db.ensureForegroundWork({ botId, sessionId })
+    db.receiveMessage({ workId: fg.workId, kind: 'result', senderBotId: 'worker-x', bodyPreview: 'Finished while nobody listened', wake: true })
+    // A claim taken straight on the database stands for a process that died holding it.
+    const claim = db.claimReady({ workId: fg.workId, owner: 'previous-process' })
+    assert.equal(db.getWork(fg.workId).status, 'running')
+    assert.ok(claim)
+    return fg
+  }
+
+  it('requeues a running work with no claim and no live turn, and its unread result is delivered', async () => {
+    const db = openCoordinationDb({ home: makeHome('stale-running-release') })
+    openDbs.push(db)
+    const env = createMockRuntime(db, { reconcileIntervalMs: 0 })
+    const warnings = []
+    env.rt.warn = (...args) => warnings.push(args)
+    const fg = strandedForeground(db, env)
+
+    // Fresh claims are left alone: only a work that has sat like this a while is released.
+    const fresh = env.rt.reconcileScheduler({ reason: 'periodic_reconcile', kick: false })
+    assert.equal(fresh.releasedRunning, undefined)
+    assert.equal(db.getWork(fg.workId).status, 'running')
+
+    env.rt.staleRunningWorkMs = 0
+    const swept = env.rt.reconcileScheduler({ reason: 'periodic_reconcile', kick: false })
+    assert.equal(swept.releasedRunning, 1)
+    assert.equal(db.getWork(fg.workId).status, 'queued')
+    assert.equal(db.getWork(fg.workId).claimToken, null)
+    assert.ok(warnings.some(args => /stuck running/.test(args[0]) && args[1] === fg.workId), 'the release is logged')
+
+    await env.rt.kickScheduler()
+    assert.equal(env.sessions.get('sess-main').dispatches.length, 1, 'the unread result reaches the Bot')
+    env.completeTurn('sess-main')
+    assert.equal(db.getWork(fg.workId).status, 'idle')
+    assert.equal(db.listInbox(fg.workId, { unreadOnly: true, includeNotes: false }).length, 0)
+  })
+
+  it('never releases a work whose Session has a live turn, a running job or a subagent', () => {
+    const db = openCoordinationDb({ home: makeHome('stale-running-live') })
+    openDbs.push(db)
+    const env = createMockRuntime(db, { reconcileIntervalMs: 0 })
+    env.rt.staleRunningWorkMs = 0
+    const fg = strandedForeground(db, env)
+
+    env.sessions.get('sess-main').status = 'running'
+    assert.equal(env.rt.reconcileScheduler({ reason: 'periodic_reconcile', kick: false }).releasedRunning, undefined)
+    env.sessions.get('sess-main').status = 'idle'
+
+    env.runningJobsBySession.set('sess-main', [{ id: 'job-1' }])
+    assert.equal(env.rt.reconcileScheduler({ reason: 'periodic_reconcile', kick: false }).releasedRunning, undefined)
+    env.runningJobsBySession.delete('sess-main')
+
+    env.subagentsBySession.add('sess-main')
+    assert.equal(env.rt.reconcileScheduler({ reason: 'periodic_reconcile', kick: false }).releasedRunning, undefined)
+    env.subagentsBySession.delete('sess-main')
+
+    assert.equal(db.getWork(fg.workId).status, 'running')
+    assert.equal(env.rt.reconcileScheduler({ reason: 'periodic_reconcile', kick: false }).releasedRunning, 1)
+  })
+
+  it('never releases a work this process is still delivering, even before its turn starts', async () => {
+    const db = openCoordinationDb({ home: makeHome('stale-running-own-claim') })
+    openDbs.push(db)
+    // asyncQueueChance 1 with rng 0: the message parks in the next-turn inbox, no turn starts.
+    const env = createMockRuntime(db, { reconcileIntervalMs: 0, asyncQueueChance: 1, rng: () => 0 })
+    env.ensureSession('sess-main')
+    env.logicalToSession.set('foreground:main', 'sess-main')
+    const { work: fg } = db.ensureForegroundWork({ botId: 'main', sessionId: 'sess-main' })
+    db.receiveMessage({ workId: fg.workId, kind: 'result', senderBotId: 'worker-x', bodyPreview: 'Parked', wake: true })
+    await env.rt.kickScheduler()
+    assert.equal(db.getWork(fg.workId).status, 'running')
+    assert.equal(env.sessions.get('sess-main').status, 'idle')
+    assert.equal(env.rt.hasActiveWorkClaim(fg.workId), true)
+
+    env.rt.staleRunningWorkMs = 0
+    assert.equal(env.rt.reconcileScheduler({ reason: 'periodic_reconcile', kick: false }).releasedRunning, undefined)
+    assert.equal(db.getWork(fg.workId).status, 'running')
+  })
+
+  it('leaves group relay works to the group code', () => {
+    const db = openCoordinationDb({ home: makeHome('stale-running-group') })
+    openDbs.push(db)
+    const env = createMockRuntime(db, { reconcileIntervalMs: 0 })
+    env.rt.staleRunningWorkMs = 0
+    env.ensureSession('sess-room')
+    db.createWork({ workId: 'room:call-1', botId: 'member', kind: 'room_work', originKind: 'group', logicalAddress: 'room:call-1', status: 'queued', sessionId: 'sess-room' })
+    const raw = new DatabaseSync(db.path)
+    try {
+      raw.prepare("UPDATE works SET status = 'running', claim_token = 'clm_x', claim_owner = 'groups:round', claimed_at = 1 WHERE work_id = ?").run('room:call-1')
+    } finally {
+      raw.close()
+    }
+    assert.equal(db.getWork('room:call-1').status, 'running')
+    assert.equal(env.rt.reconcileScheduler({ reason: 'periodic_reconcile', kick: false }).releasedRunning, undefined)
+    assert.equal(db.getWork('room:call-1').status, 'running')
+  })
+})
