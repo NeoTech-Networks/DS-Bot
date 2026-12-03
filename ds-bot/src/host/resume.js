@@ -670,7 +670,13 @@ export function install(rt) {
       const coordDb = rt.coordDb
       if (disposed || !coordDb || coordDb.readonly || coordDb.isClosed()) return
 
-      migrateLegacyToCoordDb()
+      // A bad legacy record must never block restart recovery below (interrupted works,
+      // orphan approvals): warn and carry on; the import retries on the next start.
+      try {
+        migrateLegacyToCoordDb()
+      } catch (error) {
+        rt.warn?.('ds-bot: importing legacy state failed, continuing restart recovery: %s', error?.message ?? error)
+      }
       // Drop empty exchange shells before anything else interprets them as unfinished work:
       // `reconcileLostWorks` would otherwise abandon them loudly, and the scheduler would
       // otherwise ghost-dispatch them as contentless "(continue work)" turns.
