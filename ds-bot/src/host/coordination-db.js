@@ -761,6 +761,9 @@ export function openCoordinationDb({
     listInterruptedWorks: db.prepare(
       "SELECT * FROM works WHERE status = 'running' OR active_delivery_key IS NOT NULL ORDER BY updated_at ASC",
     ),
+    listStaleRunningWorks: db.prepare(
+      "SELECT * FROM works WHERE status = 'running' AND COALESCE(claimed_at, updated_at) <= ? AND updated_at <= ? ORDER BY updated_at ASC",
+    ),
     insertWork: db.prepare(`
       INSERT INTO works (
         work_id, work_ref, bot_id, kind, logical_address, status, priority, revision,
@@ -4279,6 +4282,14 @@ export function openCoordinationDb({
     ensureOpen()
     return stmt.listInterruptedWorks.all().map(mapWork)
   }
+  // [2026-12-03 local] `running` works whose claim and last update are both older than
+  // `olderThanMs`: candidates the runtime reconciler checks for a live turn before
+  // putting them back in the queue (dsh-adapter `releaseStaleRunningWorks`).
+  function listStaleRunningWorks({ olderThanMs } = {}) {
+    ensureOpen()
+    const cutoff = now() - Math.max(0, Number(olderThanMs) || 0)
+    return stmt.listStaleRunningWorks.all(cutoff, cutoff).map(mapWork)
+  }
   function listWorks({ botId, kind, status, statuses, roomId, rootWorkId, activeOnly = false, limit = 200 } = {}) {
     ensureOpen()
     const where = []
@@ -4490,6 +4501,7 @@ export function openCoordinationDb({
     listWorksBySessionId,
     getWorkByLogicalAddress,
     listInterruptedWorks,
+    listStaleRunningWorks,
     listWorks,
     getCall,
     listCalls,
