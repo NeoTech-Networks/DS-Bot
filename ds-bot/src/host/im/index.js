@@ -699,6 +699,12 @@ export function install(rt) {
   // When each topic last spoke, in memory only; used to pick one topic when the chat
   // they belong to does not itself follow the Bot.
   const topicSeen = new Map()
+  // [2026-12-03 local] The chat on each connection that last asked each Bot, kept past
+  // turn end: a bookends reply goes out after the turn's origin is reset, and a card
+  // after ask_user ends the turn, so the live origin is gone by then.
+  const lastAsked = new Map()
+  const askedKey = (connId, botId) => `${connId}:${botId}`
+  const lastAskedOn = (conn, botId) => (botId === undefined ? undefined : lastAsked.get(askedKey(conn.id, botId)))
   // [2026-12-03 local] A chat and its topics hear a line once, not once per topic: the
   // topic whose turn produced it, else the chat itself, else the topic that spoke last.
   const onePerChat = (conn, list, originKey) => {
@@ -722,10 +728,11 @@ export function install(rt) {
     if (match.roomId !== undefined) return target?.roomId === match.roomId && rt.roomOf(target.roomId) !== undefined
     return false
   }), originKey)
-  // The chat on this connection whose message started the Session's running turn.
+  // The chat on this connection whose message started the Session's running turn, else
+  // the chat that last asked the Bot that owns the Session.
   const originKeyOn = (conn, sessionId) => {
     const origin = originOf(sessionId)
-    return origin?.conn.id === conn.id ? origin.chatKey : undefined
+    return origin?.conn.id === conn.id ? origin.chatKey : lastAskedOn(conn, rt.chatOwners.get(sessionId))
   }
 
   // ------------------------------------------------------------ reply origin
@@ -1022,6 +1029,8 @@ export function install(rt) {
       bound = conn === undefined ? undefined : bindingOf(conn, chatKey)
     }
     origins.set(sessionId, { connId, chatKey, senderId, binding: bound, at: Date.now() })
+    const askedBot = rt.chatOwners.get(sessionId)
+    if (askedBot !== undefined) lastAsked.set(askedKey(connId, askedBot), chatKey)
     const claimedRoom = rt.roomOf(sessionId)
     if (claimedRoom !== undefined) roomWebRounds.delete(claimedRoom.id)
   }
@@ -2175,7 +2184,7 @@ export function install(rt) {
   const heardAnywhere = match => Object.values(connections()).some(conn => runners.has(conn.id) && listeners(conn, match).length > 0)
   const fallbackBotId = () => (state.mainBotIds ?? []).find(id => rt.botOf(id) !== undefined && heardAnywhere({ botId: id }))
   const botCardTargets = (conn, botId) => {
-    const own = listeners(conn, { botId })
+    const own = listeners(conn, { botId }, lastAskedOn(conn, botId))
     if (own.length > 0 || heardAnywhere({ botId })) return own
     const main = fallbackBotId()
     return main === undefined || main === botId ? own : listeners(conn, { botId: main })
