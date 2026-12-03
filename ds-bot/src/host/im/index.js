@@ -680,23 +680,53 @@ export function install(rt) {
     }
     return adapter
   }
+  // [2026-12-03 local] A topic chat (key "<chat>#<topic>", `parent` set) with no binding
+  // of its own follows its parent chat, so a bound group's topics are not each unbound.
+  const boundTarget = (conn, chat) => {
+    if (chat === undefined) return undefined
+    if (chat.target !== undefined) return chat.target
+    const parent = chat.parent === undefined ? undefined : conn.chats?.[chat.parent]
+    if (parent?.target !== undefined) return parent.target
+    return chat.kind === 'direct' ? { botId: conn.botId } : undefined
+  }
   const targetsOf = (conn) => {
     const out = []
     for (const [chatKey, chat] of Object.entries(conn.chats ?? {})) {
-      const target = chat.target ?? (chat.kind === 'direct' ? { botId: conn.botId } : undefined)
-      out.push({ chatKey, chat, target })
+      out.push({ chatKey, chat, target: boundTarget(conn, chat) })
     }
     return out
   }
+  // When each topic last spoke, in memory only; used to pick one topic when the chat
+  // they belong to does not itself follow the Bot.
+  const topicSeen = new Map()
+  // [2026-12-03 local] A chat and its topics hear a line once, not once per topic: the
+  // topic whose turn produced it, else the chat itself, else the topic that spoke last.
+  const onePerChat = (conn, list, originKey) => {
+    const rank = ({ chatKey, chat }) => chatKey === originKey ? Infinity
+      : chat.parent === undefined ? Number.MAX_SAFE_INTEGER
+        : topicSeen.get(`${conn.id}:${chatKey}`) ?? chat.at ?? 0
+    const picked = new Map()
+    for (const entry of list) {
+      const family = entry.chat.parent ?? entry.chatKey
+      const prev = picked.get(family)
+      if (prev === undefined || rank(entry) > rank(prev)) picked.set(family, entry)
+    }
+    return list.filter(entry => picked.get(entry.chat.parent ?? entry.chatKey) === entry)
+  }
   // [2026-11-17 local] Chats of this connection that listen to a Bot's own chat or a
   // group. 0.3.8 dropped this for origin-only replies; Steve kept fan-out to every listener.
-  const listeners = (conn, match) => targetsOf(conn).filter(({ chat, target }) => {
+  const listeners = (conn, match, originKey) => onePerChat(conn, targetsOf(conn).filter(({ chat, target }) => {
     // [2026-11-22 local] An unpaired person's direct chat hears nothing more.
     if (chat.kind === 'direct' && chat.owner !== undefined && !paired(conn, chat.owner)) return false
     if (match.botId !== undefined) return target?.botId === match.botId && rt.botOf(target.botId) !== undefined
     if (match.roomId !== undefined) return target?.roomId === match.roomId && rt.roomOf(target.roomId) !== undefined
     return false
-  })
+  }), originKey)
+  // The chat on this connection whose message started the Session's running turn.
+  const originKeyOn = (conn, sessionId) => {
+    const origin = originOf(sessionId)
+    return origin?.conn.id === conn.id ? origin.chatKey : undefined
+  }
 
   // ------------------------------------------------------------ reply origin
   // A reply leaves the app only for the chat that asked for the turn that produced it.
@@ -868,7 +898,7 @@ export function install(rt) {
   const bindingOf = (conn, chatKey) => {
     const chat = conn?.chats?.[chatKey]
     if (chat === undefined) return undefined
-    const target = chat.target ?? (chat.kind === 'direct' ? { botId: conn.botId } : undefined)
+    const target = boundTarget(conn, chat)
     if (target?.botId !== undefined) return `bot:${target.botId}`
     if (target?.roomId !== undefined) return `room:${target.roomId}`
     return undefined
@@ -1160,7 +1190,7 @@ export function install(rt) {
   // unrelated foreground Web or IM turn on this Bot.
   const shouldClaimApprovalChat = (conn, chat, entry) => {
     if (entry === undefined || entry.taskId !== undefined) return false
-    const target = conn.chats?.[chat.key]?.target ?? (chat.kind === 'direct' ? { botId: conn.botId } : undefined)
+    const target = boundTarget(conn, conn.chats?.[chat.key] ?? { kind: chat.kind })
     if (target === undefined) return false
     if (target.roomId !== undefined) return entry.roomId === target.roomId
     return entry.roomId === undefined && entry.botId === target.botId
@@ -1193,7 +1223,7 @@ export function install(rt) {
     return originOf(chatOfBot(entry.botId))
   }
   const claimChat = (conn, chat, senderId) => {
-    const target = conn.chats?.[chat.key]?.target ?? (chat.kind === 'direct' ? { botId: conn.botId } : undefined)
+    const target = boundTarget(conn, conn.chats?.[chat.key] ?? { kind: chat.kind })
     const sessionId = target?.roomId !== undefined ? (rt.roomOf(target.roomId)?.sessionId ?? target.roomId) : chatOfBot(target?.botId)
     claimOrigin(sessionId, conn.id, chat.key, senderId)
   }
@@ -1448,7 +1478,7 @@ export function install(rt) {
   // ----------------------------------------------------------------- inbound
   const requested = (conn, msg) => {
     if ((conn.requests ?? []).some(entry => entry.id === msg.sender.id)) return false
-    conn.requests = [...(conn.requests ?? []), { id: msg.sender.id, name: msg.sender.name, chatKey: msg.chat.key, chatKind: msg.chat.kind, at: Date.now() }]
+    conn.requests = [...(conn.requests ?? []), { id: msg.sender.id, name: msg.sender.name, chatKey: msg.chat.key, chatKind: msg.chat.kind, ...(msg.chat.parent === undefined ? {} : { chatParent: msg.chat.parent }), at: Date.now() }]
     return true
   }
 
@@ -1458,7 +1488,7 @@ export function install(rt) {
     return undefined
   }
   const resolveTarget = (conn, chat) => {
-    const target = chat.target ?? (chat.kind === 'direct' ? { botId: conn.botId } : undefined)
+    const target = boundTarget(conn, chat)
     if (target?.botId !== undefined && rt.botOf(target.botId) !== undefined) return target
     if (target?.roomId !== undefined && rt.roomOf(target.roomId) !== undefined) return target
     return undefined
@@ -1754,7 +1784,7 @@ export function install(rt) {
     conn.chats ??= {}
     if (msg.chat.kind === 'group' && !msg.mentioned) return
     if (conn.chats[msg.chat.key] === undefined) {
-      conn.chats[msg.chat.key] = { kind: msg.chat.kind, title: msg.chat.title, at: Date.now() }
+      conn.chats[msg.chat.key] = { kind: msg.chat.kind, title: msg.chat.title, at: Date.now(), ...(msg.chat.parent === undefined ? {} : { parent: msg.chat.parent }) }
       await rt.save()
     } else if (typeof msg.chat.title === 'string' && msg.chat.title !== '' && conn.chats[msg.chat.key].title !== msg.chat.title) {
       // A group rename (or a first title after the chat was recorded by an older
@@ -1768,6 +1798,7 @@ export function install(rt) {
       conn.chats[msg.chat.key].owner = msg.sender.id
       await rt.save()
     }
+    if (msg.chat.parent !== undefined) topicSeen.set(`${conn.id}:${msg.chat.key}`, Date.now())
     const raw = String(msg.text ?? '')
     const body = raw.trim()
     const chat = conn.chats[msg.chat.key]
@@ -1939,7 +1970,12 @@ export function install(rt) {
         // commands above are read from the reply alone.
         const quoted = msg.quote === undefined ? undefined : await quotedText(conn, msg.chat.key, msg.quote)
         const said = quoted === undefined ? effectiveBody : composeQuoted(effectiveBody, quoted)
-        if (said !== '') content.push({ type: 'text', text: said })
+        // [2026-12-03 local] Every topic of a chat talks to the same Bot conversation;
+        // the tag tells the Bot which topic (which job) a message belongs to. Commands
+        // above were read before it was added.
+        const topicTag = msg.chat.thread === undefined ? ''
+          : `[${conn.platform === 'telegram' ? 'Telegram topic' : 'Topic'}: ${msg.chat.thread.name}]`
+        if (said !== '') content.push({ type: 'text', text: topicTag === '' ? said : `${topicTag}\n${said}` })
         for (const image of msg.images ?? []) content.push({ type: 'image', mediaType: image.mediaType, data: image.data })
         const env = await envFor(conn)
         for (const file of msg.files ?? []) {
@@ -1954,6 +1990,7 @@ export function install(rt) {
           releaseInboundSeen()
           return
         }
+        if (said === '' && topicTag !== '') content.unshift({ type: 'text', text: topicTag })
         requestId = inboundKey !== ''
           ? `im:${conn.platform}:${inboundKey}`
           : `im:${conn.platform}:${randomUUID()}`
@@ -2583,7 +2620,7 @@ export function install(rt) {
       if (body.allow === true) {
         conn.paired = [...(conn.paired ?? []), { id: request.id, name: request.name, at: Date.now() }]
         conn.chats ??= {}
-        conn.chats[request.chatKey] ??= { kind: request.chatKind, title: request.name, at: Date.now() }
+        conn.chats[request.chatKey] ??= { kind: request.chatKind, title: request.name, at: Date.now(), ...(request.chatParent === undefined ? {} : { parent: request.chatParent }) }
         await rt.save()
         const chat = conn.chats[request.chatKey]
         const target = resolveTarget(conn, chat)
@@ -2930,7 +2967,7 @@ export function install(rt) {
   const mirror = (botId, body, wants, sessionId) => {
     for (const conn of Object.values(connections())) {
       if (!runners.has(conn.id) || !wants(notifyOf(conn))) continue
-      for (const { chatKey, chat } of listeners(conn, { botId })) sendReply({ conn, chatKey, chat, binding: bindingOf(conn, chatKey) }, body, { sessionId, botId })
+      for (const { chatKey, chat } of listeners(conn, { botId }, originKeyOn(conn, sessionId))) sendReply({ conn, chatKey, chat, binding: bindingOf(conn, chatKey) }, body, { sessionId, botId })
     }
   }
   // Per Session, the running turn's first and last text block, sent at turn/end to
@@ -3199,7 +3236,7 @@ export function install(rt) {
     const roomSessionId = room.sessionId ?? room.id
     for (const conn of Object.values(connections())) {
       if (!runners.has(conn.id)) continue
-      for (const { chatKey, chat } of listeners(conn, { roomId: room.id })) {
+      for (const { chatKey, chat } of listeners(conn, { roomId: room.id }, originKeyOn(conn, roomSessionId))) {
         sendReply({ conn, chatKey, chat, binding: bindingOf(conn, chatKey) }, line.text, { sessionId: roomSessionId, botId: line.botId, prefix: `**${line.who}**: ` })
       }
     }

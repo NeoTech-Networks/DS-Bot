@@ -586,3 +586,89 @@ test('IM runtime forwards captionless video and notifies Bot when >20MB Telegram
   assert.match(prompts[1].content[0].text, /huge\.tar\.gz/)
   assert.match(prompts[1].content[0].text, /20 MB/)
 })
+
+// [2026-12-03 local] Telegram topics (Threaded Mode, forum groups).
+test('a topic message is its own chat; a plain group reply thread keeps the group key', async (t) => {
+  const api = await fakeApi()
+  const got = { messages: [], actions: [] }
+  const handle = telegram.connect({ token: 'TOKEN' }, env(api.api), {
+    onMessage: msg => got.messages.push(msg), onAction: action => got.actions.push(action), onStatus: () => {},
+  })
+  t.after(async () => { handle.stop(); await api.close() })
+  const opener = { message_id: 50, from: { id: 7, is_bot: true, username: 'fakebot' }, forum_topic_created: { name: 'Deploys' } }
+  api.updates.push({ update_id: 1, message: {
+    message_id: 51, chat: { id: 5, type: 'private' }, from: { id: 9, username: 'ann' }, text: 'job A',
+    is_topic_message: true, message_thread_id: 50, reply_to_message: opener,
+  } })
+  api.updates.push({ update_id: 2, message: {
+    message_id: 52, chat: { id: -8, type: 'supergroup', title: 'Crew' }, from: { id: 9 }, text: 'just a reply',
+    message_thread_id: 40, reply_to_message: { message_id: 40, from: { id: 3 } },
+  } })
+  api.updates.push({ update_id: 3, message: {
+    message_id: 53, chat: { id: -9, type: 'supergroup', title: 'Forum' }, from: { id: 9 }, text: 'no mention here',
+    is_topic_message: true, message_thread_id: 50, reply_to_message: opener,
+  } })
+  api.updates.push({ update_id: 4, callback_query: { id: 'cq2', from: { id: 9 }, data: 'q:1', message: { message_id: 60, chat: { id: 5, type: 'private' }, is_topic_message: true, message_thread_id: 50 } } })
+  await until(() => got.messages.length >= 3 && got.actions.length >= 1)
+  const [topic, reply, forum] = got.messages
+  assert.deepEqual(topic.chat, { key: '5#50', kind: 'direct', title: '@ann / Deploys', parent: '5', thread: { id: 50, name: 'Deploys' } })
+  assert.equal(reply.chat.key, '-8', 'a reply thread in an ordinary group is not a topic')
+  assert.equal(reply.chat.parent, undefined)
+  assert.equal(forum.chat.key, '-9#50')
+  assert.equal(forum.mentioned, false, 'a topic the bot opened does not address the bot on every message')
+  assert.equal(got.actions[0].chat.key, '5#50', 'a tap in a topic names the topic chat')
+})
+
+test('a send to a topic carries the topic; edits name the chat; typing carries the topic', async (t) => {
+  const api = await fakeApi()
+  const handle = telegram.connect({ token: 'TOKEN' }, env(api.api), { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  t.after(async () => { handle.stop(); await api.close() })
+  await handle.send({ key: '5#50' }, { text: 'hello topic' })
+  await handle.send({ key: '5' }, { text: 'hello chat' })
+  await handle.edit({ key: '5#50' }, 77, { text: 'edited' })
+  await handle.typing({ key: '5#50' })
+  const sends = api.calls.filter(call => call.method === 'sendMessage')
+  assert.deepEqual([sends[0].params.chat_id, sends[0].params.message_thread_id], ['5', 50])
+  assert.deepEqual([sends[1].params.chat_id, sends[1].params.message_thread_id], ['5', undefined])
+  const edit = api.calls.find(call => call.method === 'editMessageText')
+  assert.deepEqual([edit.params.chat_id, edit.params.message_thread_id, edit.params.message_id], ['5', undefined, 77])
+  const typing = api.calls.find(call => call.method === 'sendChatAction')
+  assert.deepEqual([typing.params.chat_id, typing.params.message_thread_id], ['5', 50])
+})
+
+test('a send to a closed or deleted topic goes once to the chat itself, with a note', async (t) => {
+  const api = await fakeApi()
+  api.replies.sendMessage = params => params.message_thread_id !== undefined
+    ? { error: 400, description: 'Bad Request: message thread not found' }
+    : { result: { message_id: 9 } }
+  const handle = telegram.connect({ token: 'TOKEN' }, env(api.api), { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  t.after(async () => { handle.stop(); await api.close() })
+  await handle.send({ key: '5#50' }, { text: 'word '.repeat(1500) })
+  const sends = api.calls.filter(call => call.method === 'sendMessage')
+  assert.equal(sends.length, 3, 'one refused try, then both chunks to the chat')
+  assert.equal(sends[0].params.message_thread_id, 50)
+  assert.ok(sends.slice(1).every(call => call.params.chat_id === '5' && call.params.message_thread_id === undefined))
+  assert.ok(sends[1].params.text.startsWith('[Sent here because its Telegram topic is closed or gone.]'))
+  assert.ok(!sends[2].params.text.startsWith('[Sent here'), 'the note goes once')
+})
+
+test('an image to a topic carries the topic in the upload', async (t) => {
+  const forms = []
+  const fetch = async (url, init) => {
+    if (init?.body instanceof FormData) {
+      forms.push({ method: String(url).split('/').pop(), chat: init.body.get('chat_id'), thread: init.body.get('message_thread_id') })
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 3 } }), { headers: { 'content-type': 'application/json' } })
+    }
+    // getMe and the long poll: answer slowly so the poll loop does not spin.
+    await new Promise(done => setTimeout(done, 50))
+    return new Response(JSON.stringify({ ok: true, result: String(url).endsWith('/getMe') ? { id: 7, username: 'fakebot' } : [] }), { headers: { 'content-type': 'application/json' } })
+  }
+  const handle = telegram.connect({ token: 'TOKEN' }, { ...env('http://127.0.0.1:9'), fetch }, { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  t.after(() => handle.stop())
+  await handle.sendImage({ key: '5#50' }, { data: Buffer.from('png'), mediaType: 'image/png', name: 'a.png' })
+  await handle.sendImage({ key: '5' }, { data: Buffer.from('png'), mediaType: 'image/png', name: 'b.png' })
+  assert.deepEqual(forms, [
+    { method: 'sendPhoto', chat: '5', thread: '50' },
+    { method: 'sendPhoto', chat: '5', thread: null },
+  ])
+})
