@@ -49,10 +49,7 @@ const CLIS = {
       },
     },
   },
-  // [2026-11-09 local] 'claude-code' entry removed (Steve): the Claude Code
-  // OAuth session is expired, so the four models it published (default, opus,
-  // sonnet, haiku) only cluttered the model picker, and ds-bot auto-detects the
-  // `claude` CLI with no setting to switch it off. Carried onto 0.3.5, 0.3.8, 0.3.10 and 0.4.1 (2026-11-27).
+  'claude-code': { name: 'Claude Code', kind: 'claude', command: 'claude', args: [], version: ['--version'], signIn: 'claude', profileEnv: 'CLAUDE_CONFIG_DIR', defaultConfigDir: ['.claude'], signedIn: { args: ['auth', 'status'], fallback: { file: ['.claude', '.credentials.json'], envDir: 'CLAUDE_CONFIG_DIR' } } },
   'codex-cli': { name: 'Codex CLI', kind: 'codex', command: 'codex', args: ['app-server', '--listen', 'stdio://'], version: ['--version'], signIn: 'codex login', profileEnv: 'CODEX_HOME', defaultConfigDir: ['.codex'], signedIn: { args: ['login', 'status'] } },
   'cursor-cli': {
     name: 'Cursor CLI', kind: 'acp', command: 'cursor-agent', args: ['acp'], version: ['--version'], signIn: 'cursor-agent login',
