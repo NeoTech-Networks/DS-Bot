@@ -26,23 +26,8 @@ test/bot-messages.test.js :: a request that joins a Bot-triggered turn is handed
 test/bot-messages.test.js :: a request that joins a user-started turn is handed back, not answered with the turn's text
 test/bot-messages.test.js :: a result read during other work comes back in a turn of its own and goes on with its work
 test/bot-messages.test.js :: a schedule-started turn stays visible when a request joins
-test/claude-no-result.test.js :: claude: completes turn and retires wedged child when stream-json omits result (#2382)
-test/claude-no-result.test.js :: claude: completes turn without result on clean exit 0 or non-partial assistant fallback (#2382)
-test/claude-no-result.test.js :: claude: late result within grace window preserves real success and error, and clean exit before stdout drains never double-finishes (#2382)
-test/claude-no-result.test.js :: claude: retries stream, ask, and maintain when older CLI rejects --include-partial-messages and --include-hook-events
-test/claude-no-result.test.js :: claude: slow tool_use, Stop hooks, and max_tokens auto-continue do not trigger fallback early (#2382)
 test/context-amnesia.test.js :: noteAttempts keeps substantial truncated partial note when retries hit max-tokens, prefers non-truncated partial, and askSteward lowers reasoning effort
 test/context-amnesia.test.js :: partLines flushes replies past page cap, askSteward scans past 2 pages on tool-heavy turns, and historyEntry keeps schedules
-test/context-pr2-local-agents.test.js :: Claude Code writes long system prompts to a temp file via --append-system-prompt-file and cleans up on exit
-test/context-pr2-local-agents.test.js :: D2: ACP, Codex, and Claude resume loss throw LOCAL_AGENT_SESSION_LOST (no silent replay) and parts.js switches with fallback=runtime-lost
-test/context-pr3-runtime.test.js :: L2: Codex and Claude receive instructions via their native channel without duplicating them in replay prompt, while ACP keeps prompt instructions
-test/context-pr4-pack.test.js :: D8 regressions: Claude rejected --fork-session retries once on fresh session with fallbackContext (never resuming parent); openTaskPart probes fork on demand and preserves parent inheritedSegments
-test/context-pr4-pack.test.js :: D8: versionSupportsFork, Codex thread/fork RPC + unsupported cache, and Claude --fork-session deferred fork
-test/external-approval-cwd.test.js :: a direct MCP approval call has no trusted runtime permission evidence
-test/external-approval-cwd.test.js :: a pending driver callback supplies trusted evidence without accepting tool arguments
-test/external-approval-cwd.test.js :: identical Claude relative commands in different spawn directories produce distinct review evidence
-test/external-approval-cwd.test.js :: missing external cwd opens an answerable manual card without invoking the reviewer
-test/external-approval-cwd.test.js :: trusted callback evidence reaches the reviewer and cannot be supplied by tool arguments
 test/handoff-purpose.test.js :: a terminal 422 refusal of the handoff note itself is not retried as a shape failure and the part stays below its hard line
 test/im-format.test.js :: Telegram leaves a four-space literal fence marker alone
 test/im-format.test.js :: Telegram leaves headings and tables inside indented backtick fences literal
@@ -113,49 +98,12 @@ test/im.test.js :: reply origin: current-turn launch ownership (unknown child)
 test/im.test.js :: reply origin: current-turn launch ownership (unknown job)
 test/im.test.js :: reply origin: current-turn launch ownership (wrong job owner)
 test/im.test.js :: same-IM report_back: false before report_back: true stays untainted, and failed postToRoom never taints existing IM reports (#1836, #1894)
-test/local-agent-context.test.js :: Claude Code multi-step turn: preserves full cumulative billed tokens + num_turns calls while keeping single-step context
-test/local-agent-context.test.js :: channel run-stats replaces distorted cumulative DSH contextPressure with CLI per-step context occupancy
-test/local-agents-mcp-schema.test.js :: packMcpTools keeps full DS Bot teamTools safely under agy 16 KiB cap and stays bounded with 100+ deferred tools (#2212)
-test/local-agents-profiles.test.js :: probeSignIn isolates profile env, file fallbacks, and skips macOS Keychain for isolated profiles
-test/local-agents-profiles.test.js :: profile CRUD endpoints create 0o700 dirs, register routes, probe independently, reload on update, and preserve files on remove
-test/local-agents-profiles.test.js :: profile route parsing, validation, env isolation, and sign-in hints
-test/local-agents-profiles.test.js :: two concurrent profiles of the same CLI spawn isolated processes with distinct config dirs (Claude, Codex)
-test/local-agents-profiles.test.js :: updating or removing a profile during an active reply fails the stream explicitly and rolls back unread markers
-test/local-agents.test.js :: ClaudeEngine can_use_tool deny sends required message string (#1539)
-test/local-agents.test.js :: ClaudeEngine.steer unwraps block arrays and strings without double-wrapping
-test/local-agents.test.js :: claude receives Anthropic base64 image blocks for text+image and image-only turns
-test/local-agents.test.js :: claude stream-json: thinking, activity line, usage
-test/local-agents.test.js :: claude watchdog: a tool result during grace restores the idle timeout
-test/local-agents.test.js :: claude watchdog: silence after a tool result uses the idle timeout
-test/local-agents.test.js :: claude watchdog: silence with a pending tool uses the tool timeout
-test/local-agents.test.js :: claude watchdog: the engine still finishing a tool result at the idle deadline extends one idle window
-test/local-agents.test.js :: claude: a failed resume keeps the saved session id
-test/local-agents.test.js :: claude: a host restart after a failed start still replays the unread input
-test/local-agents.test.js :: claude: a retry after a pre-init exit starts a new CLI
-test/local-agents.test.js :: claude: a saved conversation the CLI no longer has starts over with the history
-test/local-agents.test.js :: claude: an explicit retry includes the message from a pre-init stall
-test/local-agents.test.js :: claude: another model restarts only that conversation's process, with its new tool server
-test/local-agents.test.js :: claude: clearing api_retry after idleCloseMs resets extended watchdog back to idleCloseMs (#2556)
-test/local-agents.test.js :: claude: late tool_result resets idle timer via idle event so model reply finishes cleanly (#2556)
-test/local-agents.test.js :: claude: long tool_use that completes after idleCloseMs finishes cleanly (#2556)
-test/local-agents.test.js :: claude: meta tools stay out of the reasoning stream, real work stays visible
-test/local-agents.test.js :: claude: open tool_use stays alive past idleCloseMs and stalls only after activeToolCloseMs (#2556)
-test/local-agents.test.js :: claude: print mode asks DS Bot for permission and lets team tools through
-test/local-agents.test.js :: claude: result with subtype success and is_error true fails the turn instead of completing (#2555)
-test/local-agents.test.js :: claude: silence after tool_result closes at idleCloseMs instead of activeToolCloseMs (#2556)
-test/local-agents.test.js :: claude: system/api_retry gets bounded activeToolCloseMs grace and clears on next stream_event/assistant (#2556)
-test/local-agents.test.js :: claude: the retry flow replays the unanswered message
-test/local-agents.test.js :: claude: the retry replays the input the dead CLI never read
-test/local-agents.test.js :: claude: the session id from init is saved and the next host resumes it
-test/local-agents.test.js :: every built-in CLI in ENGINES has valid metadata, badge, valid ink, avatar, and mode mapping
 test/parts-active-signals.test.js :: activeWorkSignals is re-checked AFTER await canMakeRoom() so an approval opened mid-check blocks below-hard switch
 test/parts-active-signals.test.js :: activeWorkSignals protects open required coordDb waits (call/ask/need_input) and resumes switching once resolved
 test/parts-active-signals.test.js :: deferred idle switch after non-empty checkpoint above check line survives >20 non-required waits and recovers without waiting for C/4 growth
 test/parts-prune-defer.test.js :: deferredPrune persists in state.contextParts across host restart and bypasses C/4 gate if post-prune tokens stay >= check
 test/perf-client.test.js :: #2050 TeamSidebar caps 300ms collapse retries when shell stays uncollapsed
 test/perf-subsystems.test.js :: im/index.js failedSends evicts oldest images when buffered image bytes exceed 20 MB cap
-test/perf-subsystems.test.js :: local-agents install deduplicates concurrent probeVersions and aborts superseded force probeSignIns
-test/privacy.test.js :: list_bot_models shows Main the static defaults of installed CLIs without accessible Bots on those routes
 test/questions.test.js :: a card asked in a hidden Bot-to-Bot turn keeps its call id, and closing it records at that call
 test/questions.test.js :: a card asked over one still open closes the earlier card instead of dropping it (#2172)
 test/sidebar-switch.test.js :: aborting an active drag on hide ignores pointerup, and panelYield during settle keeps rail margin
