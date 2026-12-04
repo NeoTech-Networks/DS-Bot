@@ -4494,7 +4494,10 @@ export function install(rt) {
   // room before the step (pruning oversized tool outputs first, then condensing in
   // place or moving on to a fresh part), and the backend's own pre-step listener sees
   // the wrapper.
-  ctx.on('agent/pre-step', async (payload, next) => {
+  // [2026-12-04 local] The step-failure recorder runs inside this handler (try below, body left
+  // unindented so upstream changes still merge), so upstream's main pre-step handler stays the last
+  // one registered, as upstream code and tests expect.
+  ctx.on('agent/pre-step', async (payload, next) => { try {
     await rt.load()
     const { agent } = payload
     // A raw user-authored prompt must never be consumed by a background task: the
@@ -4675,17 +4678,15 @@ export function install(rt) {
     }
     hardPreStepBackoff.delete(agent.id)
     return switchBeforeStep(agent, payload, { hard: true, ...(outcome.overflow ? { overflow: true } : {}) })
-  }, { prepend: true })
+  } catch (error) { recordStepFailure(payload, error); throw error } }, { prepend: true })
 
   // [2026-11-05] A step failure used to reach the chat as a bare message: DSH reports
   // the turn with a message and a code and no frames, so nothing named the line that
-  // threw. This wraps the rest of the chain (registered after the handler above, so
-  // `prepend` puts it first) and records the stack once per failed step. It changes
-  // nothing about the outcome: the error is rethrown exactly as it came.
-  ctx.on('agent/pre-step', async (payload, next) => {
-    try {
-      return await next()
-    } catch (error) {
+  // threw. The main pre-step handler above (which calls the rest of the chain) passes
+  // its failure here and the stack is recorded once per failed step. It changes
+  // nothing about the outcome: the handler rethrows the error exactly as it came.
+  function recordStepFailure(payload, error) {
+    {
       try {
         const sessionId = payload?.agent?.id
         rt.noteFailure?.({
@@ -4698,9 +4699,8 @@ export function install(rt) {
           sessionId,
         })
       } catch { /* never let the reporter change the failure */ }
-      throw error
     }
-  }, { prepend: true })
+  }
 
   // [2026-11-05] DSH resolves the tool set and assembles the system prompt BEFORE it
   // enters the pre-step chain, so a throw there reaches the chat as a bare message and
