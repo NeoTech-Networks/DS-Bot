@@ -6009,6 +6009,41 @@ test('IM dispatch return or task-report coalesced into a non-IM Web/Bot turn nev
   assert.deepEqual(s.fake.sent.map(e => [e.chat.key, e.text]), [['dm-u1', '纯净的 IM 回报汇总']])
 })
 
+test('memory recall or time context before an IM dispatch return keeps the saved IM origin (#2928)', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { one } = await pairedConn(s)
+  one.chats['dm-u1'] = { kind: 'direct', title: 'U1', at: 1 }
+  await s.rt.save()
+  const origin = { connId: one.id, chatKey: 'dm-u1', senderId: 'u1', binding: 'bot:a' }
+  const recall = { kind: 'ds-bot-memory-recall', form: 'snapshot', epoch: 1, ids: ['m1'], sections: [] }
+  const clock = { kind: 'ds-bot-time-context', form: 'snapshot', sections: [] }
+  const reply = replyTo => ({ kind: 'bot', form: 'relay', role: 'reply', replyTo })
+  const turn = async (n, sources, text) => {
+    s.emitEvent('a', 'turn/start', { turn: n })
+    for (const source of sources) s.emitEvent('a', 'user/message', { source, content: [{ type: 'text', text: 'context' }] })
+    s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text } ] } })
+    s.emitEvent('a', 'turn/end', { turn: n, reason: { kind: 'completed' } })
+    await s.flush()
+  }
+  for (const id of ['rep-recall', 'rep-clock', 'rep-after', 'rep-web']) s.rt.rememberImReplyOrigin(id, origin)
+  s.fake.sent.length = 0
+
+  await turn(1, [recall, reply('rep-recall')], 'after recall')
+  await turn(2, [clock, reply('rep-clock')], 'after clock')
+  await turn(3, [reply('rep-after'), recall], 'recall after')
+  assert.deepEqual(s.fake.sent.map(e => [e.chat.key, e.text]), [
+    ['dm-u1', 'after recall'],
+    ['dm-u1', 'after clock'],
+    ['dm-u1', 'recall after'],
+  ])
+
+  // Context prefixes must not hide a Web turn's non-IM start from a later IM return.
+  s.fake.sent.length = 0
+  await turn(4, [recall, { kind: 'user' }, reply('rep-web')], 'web turn')
+  assert.deepEqual(s.fake.sent, [])
+})
+
 test('group IM dispatch return blocks live late Web work, keeps multi-user IM group alive, and respects member non-IM turns (#1836, #1894)', async (t) => {
   const s = await start()
   t.after(s.stop)
@@ -6891,4 +6926,80 @@ test('telegram topics: a group topic follows its group binding, and /stop in a t
   assert.equal(stopped, 'a')
   assert.equal(s.prompts.length, 1, 'the command is not sent to the Bot')
   assert.equal(s.fake.sent.at(-1)?.chat.key, 'dm-u1#5', 'the stop notice answers in the topic')
+})
+
+// [2026-12-03 local] On the real Telegram default (bookends) the reply goes out at turn
+// end, after the turn's origin is reset, and ask_user ends the turn before its card goes
+// out; both follow the chat that last asked the Bot.
+const bookendsTopicSetup = async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s, undefined, { notify: null })
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  await dm(s, 'u1', 'plain chat')
+  s.imTurn('a')
+  s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await s.flush()
+  return { s, one }
+}
+const replyTurn = async (s, text, turn) => {
+  s.imTurn('a')
+  s.fake.sent.length = 0
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text }] } })
+  s.emitEvent('a', 'turn/end', { turn, reason: { kind: 'completed' } })
+  await s.flush()
+  return s.fake.sent.filter(entry => entry.buttons === undefined).map(entry => [entry.chat.key, entry.text])
+}
+
+test('telegram topics, bookends: the reply sent at turn end goes to the topic that asked', async (t) => {
+  const { s, one } = await bookendsTopicSetup(t)
+  assert.equal(one.settings.notify, 'bookends')
+  await tm(s, 'u1', topicChat('dm-u1', 12746, 'New Chat'), 'hello')
+  assert.deepEqual(await replyTurn(s, 'hi back', 2), [['dm-u1#12746', 'hi back']])
+})
+
+test('telegram topics, bookends: the next message from the plain chat brings replies back there', async (t) => {
+  const { s } = await bookendsTopicSetup(t)
+  await tm(s, 'u1', topicChat('dm-u1', 12746, 'New Chat'), 'hello')
+  assert.deepEqual(await replyTurn(s, 'in the topic', 2), [['dm-u1#12746', 'in the topic']])
+  await dm(s, 'u1', 'back in the chat')
+  assert.deepEqual(await replyTurn(s, 'in the chat', 3), [['dm-u1', 'in the chat']])
+})
+
+test('telegram topics, bookends: a card asked from a topic goes to that topic once', async (t) => {
+  const { s } = await bookendsTopicSetup(t)
+  await tm(s, 'u1', topicChat('dm-u1', 12746, 'New Chat'), 'pick one')
+  s.imTurn('a')
+  s.fake.sent.length = 0
+  await s.rt.teamTools.find(tool => tool.name === 'ask_user').execute({ question: 'Which route?', options: [{ label: 'A' }, { label: 'B' }] }, { agent: { id: 'a' }, concludeTurn() {} })
+  s.emitEvent('a', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await waitFor(() => s.fake.sent.some(entry => /Which route\?/.test(entry.text ?? '')))
+  await s.flush()
+  assert.deepEqual(s.fake.sent.filter(entry => /Which route\?/.test(entry.text ?? '')).map(entry => entry.chat.key), ['dm-u1#12746'])
+})
+
+test('telegram topics: each Bot keeps its own last asking chat on one connection', async (t) => {
+  const { s, one } = await bookendsTopicSetup(t)
+  one.chats.g1 = { kind: 'group', title: 'Group One', target: { botId: 'b' }, at: 1 }
+  await s.rt.save()
+  if (!s.rt.chatOwners.has('b')) s.rt.chatOwners.set('b', 'b')
+  await tm(s, 'u1', topicChat('dm-u1', 5, 'Alpha'), 'for a')
+  s.imTurn('a')
+  s.emitEvent('a', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await gm(s, 'u1', 'for b', { chat: topicChat('g1', 7, 'Deploys', 'group') })
+  assert.equal(s.prompts.at(-1).sessionId, 'b')
+  s.imTurn('b')
+  s.emitEvent('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await s.flush()
+  s.fake.sent.length = 0
+  s.rt.state.questions.a = { id: 'qa', question: 'Card for a?', options: [{ label: 'yes' }], askedAt: Date.now() }
+  s.rt.state.questions.b = { id: 'qb', question: 'Card for b?', options: [{ label: 'yes' }], askedAt: Date.now() }
+  await s.rt.save()
+  await waitFor(() => s.fake.sent.filter(entry => entry.buttons !== undefined).length >= 2)
+  await s.flush()
+  const where = question => s.fake.sent.filter(entry => entry.buttons !== undefined && entry.text.includes(question)).map(entry => entry.chat.key)
+  assert.deepEqual(where('Card for a?'), ['dm-u1#5'])
+  assert.deepEqual(where('Card for b?'), ['g1#7'])
 })
