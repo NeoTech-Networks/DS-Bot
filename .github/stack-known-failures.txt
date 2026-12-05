@@ -16,9 +16,10 @@
 # every-chat cards over upstream withholding (Feishu withheld question x5); sidebar inside the Harness sidebar (#2901 caption band).
 # Probe force-kill marked flaky: it also fails intermittently on pure upstream v0.4.6 under load. Three context-audit-fixes
 # failures were fixed in code instead: the step-failure recorder now runs inside upstream's main pre-step handler.
+# 0.4.7 (2026-12-05): first Linux run on fork PR #51 (run 47523473240) showed no new failure; the approvalOrigin
+# lint entry was removed because the code now says why it has no caller.
 ~ test/context-pr1-durability.test.js :: B10: repeated idle turns when canMakeRoom is false back off instead of calling steward every turn
 ~ test/local-agents-probe-hardening.test.js :: runProbeCommand force-kills SIGTERM-ignoring child and grandchild processes on timeout, abort, and output overflow
-lint :: src/host/im/index.js :: eslint(no-unused-vars) :: Variable 'approvalOrigin' is declared but never used.
 test/bot-messages.test.js :: a joined request crosses a part switch and is handed back in the new part
 test/bot-messages.test.js :: a request from a name with brackets keeps its body when replayed after the current work
 test/bot-messages.test.js :: a request steered into a running turn is recorded once and answered in a turn of its own
