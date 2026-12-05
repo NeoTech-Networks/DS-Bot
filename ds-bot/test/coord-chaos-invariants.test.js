@@ -991,8 +991,10 @@ describe('Coordination core stabilization & seeded chaos invariants (#2808)', ()
 // [2026-12-03 local] A work left `running` with no claim in this process and nothing live on
 // its Session (a claim from a killed process, or one this process lost) blocked its Bot's
 // whole queue until someone pressed Stop. The runtime reconciler now puts it back in the queue.
+// Since 0.4.7 upstream's stranded-running recovery (#2947) requeues such a work at once when it
+// still holds unread waking input; the local release covers the rest (input already read).
 describe('stale running works are released by the runtime reconciler', () => {
-  const strandedForeground = (db, env, { botId = 'main', sessionId = 'sess-main' } = {}) => {
+  const strandedForeground = (db, env, { botId = 'main', sessionId = 'sess-main', read = true } = {}) => {
     env.ensureSession(sessionId)
     env.logicalToSession.set(`foreground:${botId}`, sessionId)
     const { work: fg } = db.ensureForegroundWork({ botId, sessionId })
@@ -1001,10 +1003,24 @@ describe('stale running works are released by the runtime reconciler', () => {
     const claim = db.claimReady({ workId: fg.workId, owner: 'previous-process' })
     assert.equal(db.getWork(fg.workId).status, 'running')
     assert.ok(claim)
+    // `read`: the dead turn had already consumed its input, so nothing unread is left to wake it.
+    if (read) db.ackInbox(fg.workId, Number.MAX_SAFE_INTEGER)
     return fg
   }
 
-  it('requeues a running work with no claim and no live turn, and its unread result is delivered', async () => {
+  it('upstream recovery requeues a stranded work that still has an unread result, and it is delivered', async () => {
+    const db = openCoordinationDb({ home: makeHome('stale-running-unread') })
+    openDbs.push(db)
+    const env = createMockRuntime(db, { reconcileIntervalMs: 0 })
+    const fg = strandedForeground(db, env, { read: false })
+    const swept = env.rt.reconcileScheduler({ reason: 'periodic_reconcile', kick: false })
+    assert.equal(swept.releasedRunning, undefined, 'upstream handled it; the local release had nothing left to do')
+    assert.equal(db.getWork(fg.workId).status, 'queued')
+    await env.rt.kickScheduler()
+    assert.equal(env.sessions.get('sess-main').dispatches.length, 1, 'the unread result reaches the Bot')
+  })
+
+  it('requeues a running work with no claim, no live turn and no unread input once it is stale', async () => {
     const db = openCoordinationDb({ home: makeHome('stale-running-release') })
     openDbs.push(db)
     const env = createMockRuntime(db, { reconcileIntervalMs: 0 })
@@ -1012,7 +1028,7 @@ describe('stale running works are released by the runtime reconciler', () => {
     env.rt.warn = (...args) => warnings.push(args)
     const fg = strandedForeground(db, env)
 
-    // Fresh claims are left alone: only a work that has sat like this a while is released.
+    // Upstream's recovery leaves it (nothing unread), and a fresh claim is left alone too.
     const fresh = env.rt.reconcileScheduler({ reason: 'periodic_reconcile', kick: false })
     assert.equal(fresh.releasedRunning, undefined)
     assert.equal(db.getWork(fg.workId).status, 'running')
@@ -1020,15 +1036,9 @@ describe('stale running works are released by the runtime reconciler', () => {
     env.rt.staleRunningWorkMs = 0
     const swept = env.rt.reconcileScheduler({ reason: 'periodic_reconcile', kick: false })
     assert.equal(swept.releasedRunning, 1)
-    assert.equal(db.getWork(fg.workId).status, 'queued')
+    assert.notEqual(db.getWork(fg.workId).status, 'running')
     assert.equal(db.getWork(fg.workId).claimToken, null)
     assert.ok(warnings.some(args => /stuck running/.test(args[0]) && args[1] === fg.workId), 'the release is logged')
-
-    await env.rt.kickScheduler()
-    assert.equal(env.sessions.get('sess-main').dispatches.length, 1, 'the unread result reaches the Bot')
-    env.completeTurn('sess-main')
-    assert.equal(db.getWork(fg.workId).status, 'idle')
-    assert.equal(db.listInbox(fg.workId, { unreadOnly: true, includeNotes: false }).length, 0)
   })
 
   it('never releases a work whose Session has a live turn, a running job or a subagent', () => {

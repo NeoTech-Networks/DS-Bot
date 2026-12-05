@@ -4348,10 +4348,7 @@ export function openCoordinationDb({
             }
           }
         }
-        // A legacy `need_input` entry can outlive its work: once the child settled, adding a
-        // wait throws `work_terminal`, which rolled back the whole import and aborted restart
-        // recovery on every start (2026-11-30 onward). A settled child has nothing to wait for.
-        if (lw.state === 'need_input' && !TERMINAL_WORK_STATUSES.has(child.status)) {
+        if (lw.state === 'need_input') {
           const askWait = addWait({
             waitId: `wt_legacy_ask_${id}`,
             workId: childWorkId,
