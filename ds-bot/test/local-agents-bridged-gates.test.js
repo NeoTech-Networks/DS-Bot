@@ -239,6 +239,19 @@ test('gate bench: on a non-Claude engine a removed web tool is refused at once',
   assert.deepEqual(ran, ['web_fetch'])
 })
 
+test('gate bench: a native Agent is never offered run_code', async (t) => {
+  const { inner, ran, agentOf, bridgeFor } = await bench(t)
+  const botA = await agentOf('bot-a')
+  botA.ctx.tools.register(stub('present', ran))
+  const assembled = await inner.systemPrompt.assemble({ scope: botA })
+  assert.ok(!assembled.tools.some(tool => tool.name === 'run_code'), 'a native turn declares no run_code')
+  const bridge = await bridgeFor(botA)
+  assert.deepEqual(await bridge.list(), ['present'])
+  const refused = await bridge.call('run_code', { code: 'return 1', description: 'probe' })
+  assert.deepEqual(refused, { isError: true, text: 'Tool "run_code" is not available in this session.' })
+  assert.deepEqual(ran, [])
+})
+
 test('gate bench: a tool another Bot holds is not bridged to this one', async (t) => {
   const { ran, agentOf, bridgeFor } = await bench(t)
   const botA = await agentOf('bot-a')

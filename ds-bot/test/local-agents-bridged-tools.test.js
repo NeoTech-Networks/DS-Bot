@@ -1,7 +1,8 @@
 // A coding owner on a CLI keeps every tool its own DSH Agent holds: the live
 // Agent's scoped tools cross the loopback bridge, minus the ones that engine's
-// CLI has natively and run_code, and a bridged call is handed to DSH as a tool
-// call in the Bot's own Session, never run by DS Bot itself.
+// CLI has natively, plus DSH's run_code transport when the turn declares it, and
+// a bridged call is handed to DSH as a tool call in the Bot's own Session, never
+// run by DS Bot itself.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { tmpdir } from 'node:os'
@@ -142,6 +143,70 @@ test('bridge parity: a custom ACP agent and an unknown route resolve to their ow
   const adapter = installed(t, ['message_bot', 'web_fetch', 'pwsh'])
   assert.deepEqual(adapter.deps.toolsFor({ provider: 'local-acp-x' }, 's1').map(tool => tool.name).sort(), ['message_bot', 'web_fetch'], 'custom agents are ACP')
   assert.deepEqual(adapter.deps.toolsFor({ provider: 'not-a-route' }, 's1').map(tool => tool.name), ['message_bot'], 'unknown keeps the narrower Claude rule')
+})
+
+const RUN_CODE_SCHEMA = { name: 'run_code', description: 'Execute a TypeScript program', parameters: { type: 'object', properties: { code: { type: 'string' }, description: { type: 'string' } }, required: ['code', 'description'] } }
+
+test('bridge parity: run_code crosses on every engine only when the turn declares it', (t) => {
+  // The Agent's own enumeration may carry run_code on newer DSH; that alone never bridges it.
+  const adapter = installed(t, ['message_bot', 'run_code'])
+  for (const provider of [...ENGINE_ROUTES, undefined]) {
+    const declared = adapter.deps.toolsFor({ provider, tools: [RUN_CODE_SCHEMA] }, 's1')
+    assert.deepEqual(declared.map(tool => tool.name), ['message_bot', 'run_code'], `${String(provider)}: declared turn`)
+    assert.deepEqual(declared.at(-1), RUN_CODE_SCHEMA, `${String(provider)}: the turn's own schema, nothing else`)
+    assert.deepEqual(adapter.deps.toolsFor({ provider }, 's1').map(tool => tool.name), ['message_bot'], `${String(provider)}: a native turn never gets it`)
+    assert.deepEqual(adapter.deps.toolsFor({ provider, tools: [schema('message_bot')] }, 's1').map(tool => tool.name), ['message_bot'], `${String(provider)}: other declared tools do not add it`)
+  }
+})
+
+test('bridge parity: a declared run_code rides every fallback the bridge has', (t) => {
+  const adapter = installed(t, [])
+  assert.deepEqual(adapter.deps.toolsFor({ tools: [RUN_CODE_SCHEMA, schema('present'), schema('pwsh')] }).map(tool => tool.name), ['present', 'run_code'], 'stream-tools fallback')
+  assert.deepEqual(adapter.deps.toolsFor({ tools: [RUN_CODE_SCHEMA] }).map(tool => tool.name), ['run_code'], 'nothing else bridged')
+  assert.deepEqual(adapter.deps.toolsFor({ tools: [] }), [], 'a turn declaring nothing bridges nothing')
+})
+
+test('bridge parity: the call boundary forwards a declared run_code and refuses it once undeclared', async (t) => {
+  const adapter = new LocalAgentAdapter({
+    customAgents: () => [],
+    findExecutable: () => process.execPath,
+    spawnEngine: () => ({ close: async () => {} }),
+    record: () => undefined,
+    saveRecord: () => {},
+    cwdFor: async () => tmpdir(),
+    probeCwd: () => tmpdir(),
+  })
+  t.after(() => adapter.dispose())
+  const pushed = []
+  let listed = [schema('message_bot'), RUN_CODE_SCHEMA]
+  const live = { spec: ENGINES['local-claude-code'], pending: new Map(), push: event => pushed.push(event) }
+  const mcp = await adapter.ensureMcp(live, () => listed)
+  t.after(() => { mcp.close(); mcp.server.closeAllConnections() })
+  const ac = new AbortController()
+  t.after(() => ac.abort())
+  const post = (id, name, args) => fetch(mcp.url, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${mcp.token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } }),
+    signal: ac.signal,
+  })
+  const program = { code: 'return 1', description: 'probe' }
+  const forwarded = post(8, 'run_code', program).catch(() => undefined)
+  for (let i = 0; i < 100 && pushed.length === 0; i += 1) await new Promise(r => setTimeout(r, 20))
+  assert.equal(pushed.length, 1)
+  assert.equal(pushed[0].name, 'run_code')
+  assert.deepEqual(pushed[0].args, program, 'the program crosses unchanged')
+  live.pending.get(pushed[0].dshCallId).resolve({ text: '1' })
+  await forwarded
+
+  listed = [schema('message_bot')]
+  const refused = await post(9, 'run_code', program)
+  const body = (await refused.text()).trim()
+  const final = body.startsWith('{') ? JSON.parse(body) : body.split(/\r?\n\r?\n/u)
+    .map(block => block.split(/\r?\n/u).filter(line => line.startsWith('data:')).map(line => line.slice(5).trim()).join('\n'))
+    .filter(Boolean).map(json => JSON.parse(json)).find(event => event.id === 9) ?? {}
+  assert.equal(final.result?.isError, true, 'an undeclared run_code is refused')
+  assert.equal(pushed.length, 1, 'and never reaches DSH')
 })
 
 test('bridge parity: on every engine an unlisted name is refused before it reaches DSH', async (t) => {
