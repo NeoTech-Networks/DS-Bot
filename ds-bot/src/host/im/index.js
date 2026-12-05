@@ -1296,6 +1296,9 @@ export function install(rt) {
     if (target.roomId !== undefined) return entry.roomId === target.roomId
     return entry.roomId === undefined && entry.botId === target.botId
   }
+  // [local] Approval cards fan out to every listening chat (Steve kept fan-out), so upstream's
+  // origin-only lookup is kept for the merge but has no caller here.
+  // eslint-disable-next-line no-unused-vars
   const approvalOrigin = (entry) => {
     if (entry.taskId !== undefined) {
       const coordOrigin = coordImOriginOfTask(entry.taskId)
@@ -1965,7 +1968,7 @@ export function install(rt) {
       if (userMessage === true) return true
       return typeof sid === 'string' && sid !== '' && rt.isSupersededPart?.(sid) !== true
     }
-    const checkPriorImAdmission = async ({ allowTargetOnlyFallback = false } = {}) => {
+    const checkPriorImAdmission = async () => {
       if (inboundKey === '' || typeof rt.findAdmittedForSend !== 'function') return false
       const priorRequestId = `im:${conn.platform}:${inboundKey}`
       const targetRef = target?.botId ?? target?.roomId
