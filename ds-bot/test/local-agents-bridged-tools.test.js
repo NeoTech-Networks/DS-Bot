@@ -1,7 +1,7 @@
 // A coding owner on a CLI keeps every tool its own DSH Agent holds: the live
-// Agent's scoped tools cross the loopback bridge, minus the ones the CLI has
-// natively and run_code, and a bridged call is handed to DSH as a tool call in
-// the Bot's own Session, never run by DS Bot itself.
+// Agent's scoped tools cross the loopback bridge, minus the ones that engine's
+// CLI has natively and run_code, and a bridged call is handed to DSH as a tool
+// call in the Bot's own Session, never run by DS Bot itself.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { tmpdir } from 'node:os'
@@ -82,31 +82,66 @@ test('bridge parity: the stream-tools fallback applies the same rule', (t) => {
   assert.deepEqual(bridged, ['mcp__github__merge_pull_request', 'message_bot', 'present', 'terminal_open'])
 })
 
-test('bridge parity: only native duplicates and run_code are left out by name', () => {
-  for (const name of [
-    'bash', 'pwsh', 'Read', 'Write', 'Edit', 'Glob', 'Grep', 'web_search', 'web_fetch', 'Skill',
-    'mcp__claude-memory-bridge__memory_search', 'mcp__claude-memory-bridge__memory_get_page',
-    'run_code', '', undefined, 42,
-  ]) assert.equal(bridgedAgentTool(name), false, `${String(name)} stays out`)
-  for (const name of [
-    'present', 'mcp__github__merge_pull_request', 'mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL',
-    'mcp__composio_vendors__CUSTOM_PG_ABC_EXECUTE_SQL', 'mcp__vercel__list_projects', 'mcp__playwright__browser_navigate',
-    'cua_driver_native__click', 'computer_handoff', 'terminal_open', 'job_kill', 'read_mcp_resource',
-  ]) assert.equal(bridgedAgentTool(name), true, `${name} crosses when the Agent holds it`)
+const SHELL_FILE = ['bash', 'pwsh', 'Read', 'Write', 'Edit', 'Glob', 'Grep']
+// Only Claude Code is proven to hold these natively; every other engine keeps the Agent's.
+const CLAUDE_ONLY = ['web_search', 'web_fetch', 'Skill', 'mcp__claude-memory-bridge__memory_search', 'mcp__claude-memory-bridge__memory_get_page']
+const ALWAYS_CROSS = [
+  'present', 'mcp__github__merge_pull_request', 'mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL',
+  'mcp__composio_vendors__CUSTOM_PG_ABC_EXECUTE_SQL', 'mcp__vercel__list_projects', 'mcp__playwright__browser_navigate',
+  'cua_driver_native__click', 'computer_handoff', 'terminal_open', 'job_kill', 'read_mcp_resource',
+]
+
+test('bridge parity: Claude Code (and an unnamed engine) leaves out its natives and run_code', () => {
+  for (const kind of ['claude', undefined]) {
+    for (const name of [...SHELL_FILE, ...CLAUDE_ONLY, 'run_code', '', undefined, 42]) {
+      assert.equal(bridgedAgentTool(name, kind), false, `${String(kind)}: ${String(name)} stays out`)
+    }
+    for (const name of ALWAYS_CROSS) assert.equal(bridgedAgentTool(name, kind), true, `${String(kind)}: ${name} crosses`)
+  }
 })
 
-// toolsFor and the loopback server are shared by every engine: the list does not
-// depend on the route, and the call boundary holds on each engine's server shape
-// (Antigravity's schema budget turns on the meta tools).
-const ENGINE_ROUTES = ['local-claude-code', 'local-codex-cli', 'local-devin-cli', 'local-antigravity']
+test('bridge parity: another engine leaves out only shell, file and run_code', () => {
+  for (const kind of ['codex', 'acp']) {
+    for (const name of [...SHELL_FILE, 'run_code', '', undefined, 42]) {
+      assert.equal(bridgedAgentTool(name, kind), false, `${kind}: ${String(name)} stays out`)
+    }
+    for (const name of [...CLAUDE_ONLY, ...ALWAYS_CROSS]) assert.equal(bridgedAgentTool(name, kind), true, `${kind}: ${name} crosses`)
+  }
+})
 
-test('bridge parity: every engine gets the same Agent-scoped list and nothing outside it', (t) => {
+// toolsFor and the loopback server are shared by every engine. The native list
+// follows the route's engine; the call boundary holds on each engine's server
+// shape (Antigravity's schema budget turns on the meta tools).
+const ENGINE_ROUTES = ['local-claude-code', 'local-codex-cli', 'local-devin-cli', 'local-antigravity']
+const KEPT_OFF_CLAUDE = ['web_fetch', 'web_search', 'mcp__claude-memory-bridge__memory_search']
+
+test('bridge parity: each engine gets its own Agent-scoped list and nothing outside it', (t) => {
   const adapter = installed(t, HELD)
-  const expected = HELD.filter(name => !NATIVE.includes(name)).sort()
   for (const provider of ENGINE_ROUTES) {
+    const kind = ENGINES[provider].kind
+    const expected = HELD.filter(name => !NATIVE.includes(name) || (kind !== 'claude' && KEPT_OFF_CLAUDE.includes(name))).sort()
     const bridged = adapter.deps.toolsFor({ provider }, 's1').map(tool => tool.name).sort()
     assert.deepEqual(bridged, expected, provider)
+    assert.ok(bridged.every(name => HELD.includes(name)), `${provider}: nothing beyond the Agent's scope`)
+    assert.ok(!bridged.includes('pwsh') && !bridged.includes('Read') && !bridged.includes('Write'), `${provider}: shell and file stay the CLI's`)
   }
+})
+
+test('bridge parity: an engine-kept tool the Agent loses leaves every engine', (t) => {
+  const held = ['message_bot', 'web_fetch', 'Skill', 'mcp__claude-memory-bridge__memory_search']
+  const adapter = installed(t, held)
+  assert.deepEqual(adapter.deps.toolsFor({ provider: 'local-codex-cli' }, 's1').map(tool => tool.name).sort(),
+    ['Skill', 'mcp__claude-memory-bridge__memory_search', 'message_bot', 'web_fetch'])
+  held.splice(1)
+  for (const provider of ENGINE_ROUTES) {
+    assert.deepEqual(adapter.deps.toolsFor({ provider }, 's1').map(tool => tool.name), ['message_bot'], `${provider}: removed scope honoured`)
+  }
+})
+
+test('bridge parity: a custom ACP agent and an unknown route resolve to their own rule', (t) => {
+  const adapter = installed(t, ['message_bot', 'web_fetch', 'pwsh'])
+  assert.deepEqual(adapter.deps.toolsFor({ provider: 'local-acp-x' }, 's1').map(tool => tool.name).sort(), ['message_bot', 'web_fetch'], 'custom agents are ACP')
+  assert.deepEqual(adapter.deps.toolsFor({ provider: 'not-a-route' }, 's1').map(tool => tool.name), ['message_bot'], 'unknown keeps the narrower Claude rule')
 })
 
 test('bridge parity: on every engine an unlisted name is refused before it reaches DSH', async (t) => {

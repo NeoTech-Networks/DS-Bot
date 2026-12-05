@@ -48,19 +48,27 @@ const BRIDGED_SCHEDULE_TOOLS = ['schedule_create', 'schedule_list', 'schedule_vi
 // A bridged call is emitted as a DSH tool call in the Bot's own Session, so
 // DSH's approval, guards and tool ownership run on it as on any model call;
 // mcp.js refuses a call to a name not listed right now.
-// Left out, each with the CLI's own equivalent: shell, file and search tools,
-// web search and fetch, and skills (Claude Code 2.1.337 init tool list), and
-// the memory bridge, which claude.js gives the CLI directly.
-const NATIVE_DUPLICATE_TOOLS = new Set(['bash', 'pwsh', 'Read', 'Write', 'Edit', 'Glob', 'Grep', 'web_search', 'web_fetch', 'Skill'])
-const NATIVE_DUPLICATE_PREFIXES = ['mcp__claude-memory-bridge__']
+// Left out, each with the CLI's own equivalent, by engine. Every engine runs
+// shell and file work in its own tools. Only Claude Code is proven to hold web
+// search and fetch and skills natively (2.1.337 init tool list), and only its
+// launch gets the memory bridge (claude.js); any other engine keeps the
+// Agent's own copies of those, or it would lose them.
+const SHELL_FILE_NATIVE_TOOLS = ['bash', 'pwsh', 'Read', 'Write', 'Edit', 'Glob', 'Grep']
+const NATIVE_DUPLICATES = {
+  claude: { tools: new Set([...SHELL_FILE_NATIVE_TOOLS, 'web_search', 'web_fetch', 'Skill']), prefixes: ['mcp__claude-memory-bridge__'] },
+  other: { tools: new Set(SHELL_FILE_NATIVE_TOOLS), prefixes: [] },
+}
+// An engine that cannot be named keeps the Claude Code rule, the narrower list.
+const nativeDuplicatesOf = engineKind => (engineKind === undefined || engineKind === 'claude' ? NATIVE_DUPLICATES.claude : NATIVE_DUPLICATES.other)
 // Left out with no CLI equivalent (a named loss): run_code, the code-mode
-// transport, which DSH only accepts from the model directly and which would
-// give the CLI a second program runner over the tools already bridged.
+// transport. DSH accepts it only from the model directly; each tool a program
+// could call is bridged on its own, but composing several in one program is lost.
 const DENIED_BRIDGE_TOOLS = new Set(['run_code'])
-export const bridgedAgentTool = name => typeof name === 'string' && name !== ''
-  && !NATIVE_DUPLICATE_TOOLS.has(name)
-  && !NATIVE_DUPLICATE_PREFIXES.some(prefix => name.startsWith(prefix))
-  && !DENIED_BRIDGE_TOOLS.has(name)
+export const bridgedAgentTool = (name, engineKind) => {
+  if (typeof name !== 'string' || name === '' || DENIED_BRIDGE_TOOLS.has(name)) return false
+  const native = nativeDuplicatesOf(engineKind)
+  return !native.tools.has(name) && !native.prefixes.some(prefix => name.startsWith(prefix))
+}
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 const FORBIDDEN_WINDOW_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const safeWindowKey = value => typeof value === 'string' && value !== '' && !FORBIDDEN_WINDOW_KEYS.has(value)
@@ -442,7 +450,9 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
       // `notifications/tools/list_changed` immediately serves fresh tools/list
       // without waiting for the next adapter.stream() turn.
       const names = new Set([...rt.teamTools.map(def => def.name), 'approve_agent_action', ...BRIDGED_SCHEDULE_TOOLS])
-      const bridged = tool => bridgedAgentTool(tool?.name)
+      const route = options?.provider
+      const engineKind = typeof route === 'string' ? engineSpecOf(route, customAgents(), profiles(), { home: rt.home })?.kind : undefined
+      const bridged = tool => bridgedAgentTool(tool?.name, engineKind)
       const liveAgent = sessionId === undefined ? undefined : ctx.get?.('agents')?.get?.(sessionId)
       const live = liveAgent === undefined ? undefined : toolSchemasOf(ctx, liveAgent)
       if (live !== undefined) return live.filter(bridged)

@@ -76,9 +76,9 @@ async function bench(t) {
     const { result } = batch.results[0]
     return { isError: result.isError === true, text: textOf(result) }
   }
-  const bridgeFor = async (agent) => {
+  const bridgeFor = async (agent, engineKind) => {
     const listed = () => inner.tools.schemas(agent)
-      .filter(schema => bridgedAgentTool(schema.name))
+      .filter(schema => bridgedAgentTool(schema.name, engineKind))
       .map(schema => ({ name: schema.name, description: schema.description, parameters: schema.parameters }))
     // The adapter emits the call into the Agent's loop; the loop runs it through
     // the tool runtime with that Agent. That hop is stood in for here.
@@ -187,6 +187,56 @@ test('gate bench: a scope change is honoured at once, both ways', async (t) => {
   assert.equal(removed.isError, true)
   assert.equal(removed.text, 'Tool "terminal_open" is not available in this session.')
   assert.deepEqual(ran, ['terminal_open'])
+})
+
+// The tools only Claude Code holds natively: any other engine keeps the Agent's own.
+const CLAUDE_ONLY_NATIVE = ['Skill', 'mcp__claude-memory-bridge__memory_search', 'web_fetch', 'web_search']
+
+test('gate bench: a non-Claude engine keeps the Agent-scoped web, skill and memory tools, and DSH still decides them', async (t) => {
+  const { inner, ran, agentOf, native, bridgeFor } = await bench(t)
+  inner.tools.guard(exec => (exec.name === 'web_fetch' && exec.arguments?.app === 'blocked' ? 'stub policy: that address is blocked' : undefined))
+  const botA = await agentOf('bot-a')
+  for (const name of [...CLAUDE_ONLY_NATIVE, 'pwsh', 'Read']) botA.ctx.tools.register(stub(name, ran))
+  for (const kind of ['codex', 'acp']) {
+    const bridge = await bridgeFor(botA, kind)
+    assert.deepEqual(await bridge.list(), CLAUDE_ONLY_NATIVE, `${kind}: kept`)
+    const refusedModel = await native(botA, 'web_fetch', { app: 'blocked' })
+    const refusedBridge = await bridge.call('web_fetch', { app: 'blocked' })
+    assert.equal(refusedModel.isError, true)
+    assert.match(refusedModel.text, /that address is blocked/)
+    assert.deepEqual(refusedBridge, refusedModel, `${kind}: same refusal, same text`)
+    assert.deepEqual(await bridge.call('Skill', {}), { isError: false, text: 'Skill ran' })
+    const shell = await bridge.call('pwsh', {})
+    assert.equal(shell.isError, true, `${kind}: shell stays the CLI's own`)
+    assert.equal(shell.text, 'Tool "pwsh" is not available in this session.')
+  }
+  assert.deepEqual(ran, ['Skill', 'Skill'], 'only the allowed calls ran, the blocked fetch never did')
+})
+
+test('gate bench: Claude Code keeps its own web, skill and memory tools; the bridge refuses the duplicates', async (t) => {
+  const { ran, agentOf, bridgeFor } = await bench(t)
+  const botA = await agentOf('bot-a')
+  for (const name of [...CLAUDE_ONLY_NATIVE, 'pwsh', 'present']) botA.ctx.tools.register(stub(name, ran))
+  for (const kind of ['claude', undefined]) {
+    const bridge = await bridgeFor(botA, kind)
+    assert.deepEqual(await bridge.list(), ['present'], `${String(kind)}: only the non-native tool crosses`)
+    for (const name of [...CLAUDE_ONLY_NATIVE, 'pwsh']) {
+      assert.equal((await bridge.call(name, {})).isError, true, `${String(kind)}: ${name} refused`)
+    }
+  }
+  assert.deepEqual(ran, [], 'no refused duplicate ran')
+})
+
+test('gate bench: on a non-Claude engine a removed web tool is refused at once', async (t) => {
+  const { ran, agentOf, bridgeFor } = await bench(t)
+  const botA = await agentOf('bot-a')
+  const dispose = botA.ctx.tools.register(stub('web_fetch', ran))
+  const bridge = await bridgeFor(botA, 'codex')
+  assert.deepEqual(await bridge.call('web_fetch', {}), { isError: false, text: 'web_fetch ran' })
+  dispose()
+  assert.deepEqual(await bridge.list(), [])
+  assert.deepEqual(await bridge.call('web_fetch', {}), { isError: true, text: 'Tool "web_fetch" is not available in this session.' })
+  assert.deepEqual(ran, ['web_fetch'])
 })
 
 test('gate bench: a tool another Bot holds is not bridged to this one', async (t) => {
