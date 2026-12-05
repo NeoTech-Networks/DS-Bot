@@ -1,13 +1,15 @@
-// A coding owner on a CLI keeps the read-only tools its own DSH Agent already
-// holds: an exact, deny-by-default list crosses the loopback bridge, only when
-// the live Agent is scoped to it, and a bridged call is handed to DSH as a tool
-// call in the Bot's own Session, never run by DS Bot itself.
+// A coding owner on a CLI keeps every tool its own DSH Agent holds: the live
+// Agent's scoped tools cross the loopback bridge, minus the ones the CLI has
+// natively and run_code, and a bridged call is handed to DSH as a tool call in
+// the Bot's own Session, never run by DS Bot itself.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { tmpdir } from 'node:os'
 
-import { bridgedParityTool, install as installLocalAgents } from '../src/host/local-agents/index.js'
+import { bridgedAgentTool, install as installLocalAgents } from '../src/host/local-agents/index.js'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
+import { ENGINES } from '../src/host/local-agents/engines.js'
+import { META_CALL_TOOL } from '../src/host/local-agents/mcp.js'
 import { fakeContext } from './fake-ctx.js'
 
 const schema = name => ({ name, description: name, parameters: { type: 'object', properties: {} } })
@@ -52,64 +54,94 @@ const HELD = [
   'pwsh', 'Read', 'Write', 'web_fetch', 'web_search', 'delegate_work',
 ]
 
-test('bridge parity: exactly the named read-only tools the Agent holds cross; every write and unproven tool stays out', (t) => {
+// What the CLI already has natively: never bridged a second time.
+const NATIVE = ['pwsh', 'Read', 'Write', 'web_fetch', 'web_search', 'mcp__claude-memory-bridge__memory_search']
+
+test('bridge parity: every tool the Agent holds crosses except the CLI native duplicates', (t) => {
   const adapter = installed(t, HELD)
   const bridged = adapter.deps.toolsFor({}, 's1').map(tool => tool.name).sort()
-  assert.deepEqual(bridged, [
-    'mcp__composio_vendors__CUSTOM_PG_ABC_GET_OBJECT_DETAILS',
-    'mcp__composio_vendors__CUSTOM_PG_ABC_LIST_SCHEMAS',
-    'mcp__context7__query-docs',
-    'mcp__context7__resolve-library-id',
-    'mcp__deepwiki__ask_wiki_question',
-    'mcp__github__get_file_contents',
-    'mcp__github__pull_request_read',
-    'mcp__github__search_code',
-    'mcp__mslearn__microsoft_docs_search',
-    'message_bot',
-    'present',
-    'schedule_list',
-  ])
+  assert.deepEqual(bridged, HELD.filter(name => !NATIVE.includes(name)).sort())
 })
 
 test('bridge parity: a server the Agent is not scoped to stays off, so nothing widens', (t) => {
   const adapter = installed(t, ['message_bot', 'mcp__github__get_file_contents'])
   const bridged = adapter.deps.toolsFor({}, 's1').map(tool => tool.name).sort()
-  assert.deepEqual(bridged, ['mcp__github__get_file_contents', 'message_bot'], 'context7, mslearn, pg and present are not added from the allow list')
+  assert.deepEqual(bridged, ['mcp__github__get_file_contents', 'message_bot'], 'nothing the Agent lacks is added')
 })
 
-test('bridge parity: a Bot holding none of them sees the same bridge as before', (t) => {
+test('bridge parity: a Bot holding only team tools and natives sees its team tools', (t) => {
   const adapter = installed(t, ['message_bot', 'bot_recall', 'schedule_create', 'pwsh', 'delegate_work'])
   const bridged = adapter.deps.toolsFor({}, 's1').map(tool => tool.name).sort()
-  assert.deepEqual(bridged, ['bot_recall', 'message_bot', 'schedule_create'])
+  assert.deepEqual(bridged, ['bot_recall', 'delegate_work', 'message_bot', 'schedule_create'])
 })
 
-test('bridge parity: the stream-tools fallback applies the same list', (t) => {
+test('bridge parity: the stream-tools fallback applies the same rule', (t) => {
   const adapter = installed(t, [])
-  const given = ['message_bot', 'present', 'mcp__github__merge_pull_request', 'mcp__mslearn__microsoft_docs_fetch', 'terminal_open'].map(schema)
+  const given = ['message_bot', 'present', 'mcp__github__merge_pull_request', 'terminal_open', 'pwsh', 'Edit', 'Skill'].map(schema)
   const bridged = adapter.deps.toolsFor({ tools: given }).map(tool => tool.name).sort()
-  assert.deepEqual(bridged, ['mcp__mslearn__microsoft_docs_fetch', 'message_bot', 'present'])
+  assert.deepEqual(bridged, ['mcp__github__merge_pull_request', 'message_bot', 'present', 'terminal_open'])
 })
 
-test('bridge parity: names that look like reads but spend, run or write are refused', () => {
+test('bridge parity: only native duplicates and run_code are left out by name', () => {
   for (const name of [
-    'mcp__composio_vendors__CUSTOM_PAGEOPTIMIZER_PRO_GET_TERMS',
-    'mcp__composio_vendors__CUSTOM_PG_ABC_EXECUTE_SQL',
-    'mcp__composio_vendors__CUSTOM_PG_ABC_EXPLAIN_QUERY',
-    'mcp__composio_vendors__CUSTOM_PG_ABC_LIST_SCHEMAS_EXTRA',
-    'mcp__composio_vendors__custom_pg_abc_list_schemas',
-    'mcp__composio__COMPOSIO_SEARCH_TOOLS',
-    'mcp__deepwiki__devin_session_search',
-    'mcp__github__merge_pull_request',
-    'mcp__vercel__list_projects',
-    'cua_driver_native__get_window_state',
-    'terminal_open',
-    'web_fetch',
-    'mcp__claude-memory-bridge__memory_search',
-    undefined,
-    42,
-  ]) assert.equal(bridgedParityTool(name), false, `${String(name)} stays out`)
-  for (const name of ['present', 'mcp__context7__query-docs', 'mcp__composio_vendors__CUSTOM_PG_SIG_LIST_OBJECTS']) {
-    assert.equal(bridgedParityTool(name), true, `${name} crosses`)
+    'bash', 'pwsh', 'Read', 'Write', 'Edit', 'Glob', 'Grep', 'web_search', 'web_fetch', 'Skill',
+    'mcp__claude-memory-bridge__memory_search', 'mcp__claude-memory-bridge__memory_get_page',
+    'run_code', '', undefined, 42,
+  ]) assert.equal(bridgedAgentTool(name), false, `${String(name)} stays out`)
+  for (const name of [
+    'present', 'mcp__github__merge_pull_request', 'mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL',
+    'mcp__composio_vendors__CUSTOM_PG_ABC_EXECUTE_SQL', 'mcp__vercel__list_projects', 'mcp__playwright__browser_navigate',
+    'cua_driver_native__click', 'computer_handoff', 'terminal_open', 'job_kill', 'read_mcp_resource',
+  ]) assert.equal(bridgedAgentTool(name), true, `${name} crosses when the Agent holds it`)
+})
+
+// toolsFor and the loopback server are shared by every engine: the list does not
+// depend on the route, and the call boundary holds on each engine's server shape
+// (Antigravity's schema budget turns on the meta tools).
+const ENGINE_ROUTES = ['local-claude-code', 'local-codex-cli', 'local-devin-cli', 'local-antigravity']
+
+test('bridge parity: every engine gets the same Agent-scoped list and nothing outside it', (t) => {
+  const adapter = installed(t, HELD)
+  const expected = HELD.filter(name => !NATIVE.includes(name)).sort()
+  for (const provider of ENGINE_ROUTES) {
+    const bridged = adapter.deps.toolsFor({ provider }, 's1').map(tool => tool.name).sort()
+    assert.deepEqual(bridged, expected, provider)
+  }
+})
+
+test('bridge parity: on every engine an unlisted name is refused before it reaches DSH', async (t) => {
+  for (const route of ENGINE_ROUTES) {
+    const adapter = new LocalAgentAdapter({
+      customAgents: () => [],
+      findExecutable: () => process.execPath,
+      spawnEngine: () => ({ close: async () => {} }),
+      record: () => undefined,
+      saveRecord: () => {},
+      cwdFor: async () => tmpdir(),
+      probeCwd: () => tmpdir(),
+    })
+    t.after(() => adapter.dispose())
+    const pushed = []
+    const live = { spec: ENGINES[route], pending: new Map(), push: event => pushed.push(event) }
+    const listed = ['message_bot', 'present'].map(schema)
+    const mcp = await adapter.ensureMcp(live, () => listed)
+    t.after(() => { mcp.close(); mcp.server.closeAllConnections() })
+    const call = async (name, args) => {
+      const response = await fetch(mcp.url, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${mcp.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name, arguments: args } }),
+      })
+      const final = (await response.text()).split(/\r?\n\r?\n/u)
+        .map(block => block.split(/\r?\n/u).filter(line => line.startsWith('data:')).map(line => line.slice(5).trim()).join('\n'))
+        .filter(Boolean).map(json => JSON.parse(json)).find(event => event.id === 5)
+      return final.result
+    }
+    assert.equal((await call('pwsh', { command: 'whoami' })).isError, true, `${route}: direct unlisted refused`)
+    if (ENGINES[route].mcpSchemaBudget !== undefined) {
+      assert.equal((await call(META_CALL_TOOL, { name: 'pwsh', arguments: {} })).isError, true, `${route}: meta unlisted refused`)
+    }
+    assert.deepEqual(pushed, [], `${route}: nothing reached DSH`)
   }
 })
 

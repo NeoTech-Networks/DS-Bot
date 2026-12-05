@@ -43,28 +43,24 @@ const VERSION_FAIL_TTL_MS = 30_000
 // the bridged call executes.
 const BRIDGED_SCHEDULE_TOOLS = ['schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit']
 // Local patch 2026-12-05 (coding-memory-safe): a coding owner moved onto a CLI
-// keeps the read-only tools its own DSH Agent already holds. Denied by default:
-// only these exact names (or the schema-browse suffixes below) cross, and only
-// when the live Agent is scoped to them, so a server the Bot is off stays off.
-// Tool schemas reach DS Bot without a read-only flag, so nothing is admitted by
-// a verb in its name: several "get" tools spend money or start work. A bridged
-// call is emitted as a DSH tool call in the Bot's own Session, never run here.
-const BRIDGED_PARITY_TOOLS = [
-  'present',
-  'mcp__context7__resolve-library-id', 'mcp__context7__query-docs',
-  'mcp__mslearn__microsoft_docs_search', 'mcp__mslearn__microsoft_docs_fetch', 'mcp__mslearn__microsoft_code_sample_search',
-  'mcp__deepwiki__read_wiki_structure', 'mcp__deepwiki__read_wiki_contents', 'mcp__deepwiki__ask_wiki_question',
-  ...['get_file_contents', 'get_commit', 'get_label', 'get_latest_release', 'get_me', 'get_release_by_tag', 'get_tag',
-    'issue_read', 'list_branches', 'list_commits', 'list_issue_fields', 'list_issue_types', 'list_issues',
-    'list_pull_requests', 'list_releases', 'list_repository_collaborators', 'list_tags', 'pull_request_read',
-    'search_code', 'search_commits', 'search_issues', 'search_pull_requests', 'search_repositories', 'ui_get']
-    .map(name => `mcp__github__${name}`),
-]
-// The Postgres gateways' schema browsing; EXECUTE_SQL and EXPLAIN_QUERY (which
-// can run the query) stay off.
-const BRIDGED_PARITY_PATTERN = /^mcp__composio_vendors__CUSTOM_PG_[A-Z0-9]+_(?:LIST_SCHEMAS|LIST_OBJECTS|GET_OBJECT_DETAILS)$/
-export const bridgedParityTool = name => typeof name === 'string'
-  && (BRIDGED_PARITY_TOOLS.includes(name) || BRIDGED_PARITY_PATTERN.test(name))
+// keeps every tool its own DSH Agent holds now. Only what the live Agent is
+// scoped to crosses, so a server the Bot is off stays off and nothing widens.
+// A bridged call is emitted as a DSH tool call in the Bot's own Session, so
+// DSH's approval, guards and tool ownership run on it as on any model call;
+// mcp.js refuses a call to a name not listed right now.
+// Left out, each with the CLI's own equivalent: shell, file and search tools,
+// web search and fetch, and skills (Claude Code 2.1.337 init tool list), and
+// the memory bridge, which claude.js gives the CLI directly.
+const NATIVE_DUPLICATE_TOOLS = new Set(['bash', 'pwsh', 'Read', 'Write', 'Edit', 'Glob', 'Grep', 'web_search', 'web_fetch', 'Skill'])
+const NATIVE_DUPLICATE_PREFIXES = ['mcp__claude-memory-bridge__']
+// Left out with no CLI equivalent (a named loss): run_code, the code-mode
+// transport, which DSH only accepts from the model directly and which would
+// give the CLI a second program runner over the tools already bridged.
+const DENIED_BRIDGE_TOOLS = new Set(['run_code'])
+export const bridgedAgentTool = name => typeof name === 'string' && name !== ''
+  && !NATIVE_DUPLICATE_TOOLS.has(name)
+  && !NATIVE_DUPLICATE_PREFIXES.some(prefix => name.startsWith(prefix))
+  && !DENIED_BRIDGE_TOOLS.has(name)
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 const FORBIDDEN_WINDOW_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const safeWindowKey = value => typeof value === 'string' && value !== '' && !FORBIDDEN_WINDOW_KEYS.has(value)
@@ -436,7 +432,8 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
     probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
     ptcRuntime: () => serviceOf(ctx, 'ptcRuntime') ?? ctx.get?.('ptcRuntime'),
     toolsFor: (options, sessionId = options?.sessionId) => {
-      // DS Bot's own team tools cross the bridge; the CLI keeps its own. DSH's
+      // The Agent's scoped tools cross the bridge (bridgedAgentTool); the CLI
+      // keeps its own. Under PTC only the names below can be probed. DSH's
       // schedule tools ride along too: they are not team tools (they belong to the
       // harness preset), but without them the CLI finds no scheduling tool in the
       // MCP catalog at all and falls back on its own native scheduler — invisible
@@ -444,8 +441,8 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
       // Read live scoped schemas from the active Agent when available so
       // `notifications/tools/list_changed` immediately serves fresh tools/list
       // without waiting for the next adapter.stream() turn.
-      const names = new Set([...rt.teamTools.map(def => def.name), 'approve_agent_action', ...BRIDGED_SCHEDULE_TOOLS, ...BRIDGED_PARITY_TOOLS])
-      const bridged = tool => names.has(tool?.name) || bridgedParityTool(tool?.name)
+      const names = new Set([...rt.teamTools.map(def => def.name), 'approve_agent_action', ...BRIDGED_SCHEDULE_TOOLS])
+      const bridged = tool => bridgedAgentTool(tool?.name)
       const liveAgent = sessionId === undefined ? undefined : ctx.get?.('agents')?.get?.(sessionId)
       const live = liveAgent === undefined ? undefined : toolSchemasOf(ctx, liveAgent)
       if (live !== undefined) return live.filter(bridged)
@@ -463,7 +460,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
       // currently scoped team/local-agent tools directly.
       const ptcOnly = Array.isArray(options?.tools) && options.tools.some(tool => tool?.name === 'run_code')
       if (ptcOnly && sessionId !== undefined && typeof rt.scopedToolsOf === 'function') {
-        return rt.scopedToolsOf(sessionId).filter(tool => names.has(tool.name))
+        return rt.scopedToolsOf(sessionId).filter(bridged)
       }
       return []
     },
