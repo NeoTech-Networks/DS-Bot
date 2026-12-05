@@ -46,11 +46,31 @@ export function isDroppedEnvKey(key) {
     || DROP_PREFIX.some(prefix => upper.startsWith(prefix))
 }
 
+// A database connection string in the host environment is not the CLI's to see: an agent
+// that dumps its environment writes it into its transcript and its model context. Tokens
+// and API keys still pass, because CLIs sign in with them (GH_TOKEN, AWS_*). Names listed
+// in DS_BOT_LOCAL_AGENT_ENV_ALLOW (comma-separated) pass on purpose.
+const SECRET_NAME = /(?:^|_)DSN$/i
+// A connection string with a password in it is a secret whatever it is called.
+const URL_WITH_PASSWORD = /^[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@/i
+
+function allowedSecretNames() {
+  const raw = process.env.DS_BOT_LOCAL_AGENT_ENV_ALLOW ?? ''
+  return new Set(raw.split(',').map(name => name.trim().toUpperCase()).filter(Boolean))
+}
+
+export function isHostSecretEnv(key, value, allowed = allowedSecretNames()) {
+  const upper = String(key ?? '').toUpperCase()
+  if (allowed.has(upper)) return false
+  return SECRET_NAME.test(upper) || URL_WITH_PASSWORD.test(String(value ?? '').trim())
+}
+
 export function cleanEnv(extra = {}) {
   const env = {}
+  const allowed = allowedSecretNames()
   for (const [key, value] of Object.entries(process.env)) {
     // Git's injected config is one group; dropping only KEY leaves COUNT/VALUE malformed.
-    if (isDroppedEnvKey(key)) continue
+    if (isDroppedEnvKey(key) || isHostSecretEnv(key, value, allowed)) continue
     env[key] = value
   }
   // A CLI found outside our sparse PATH (a script with `#!/usr/bin/env node`)
