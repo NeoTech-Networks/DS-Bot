@@ -432,9 +432,12 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
     switchOnResumeLost: sessionId => rt.isBotSession?.(sessionId) === true && rt.readOnly?.() === undefined,
     cwdFor: async (sessionId, session) => {
       try {
+        session ??= ctx.get?.('agents')?.get?.(sessionId)?.session
         if (session === undefined && rt.readSessionHeader !== undefined) {
           const header = await rt.readSessionHeader(sessionId)
-          return rt.sessionFolder?.({ id: sessionId, header }) ?? header?.cwd ?? rt.teamFolder?.() ?? tmpdir()
+          // DSH keys working directories to the live Session, so a stand-in object built
+          // from the header reads as DSH's default folder; the header's own folder comes first.
+          return header?.cwd ?? rt.sessionFolder?.({ id: sessionId, header }) ?? rt.teamFolder?.() ?? tmpdir()
         }
         session ??= (await rt.resolveAgent(sessionId)).session
         return rt.sessionFolder?.(session) ?? session.header?.cwd ?? rt.teamFolder?.() ?? tmpdir()
