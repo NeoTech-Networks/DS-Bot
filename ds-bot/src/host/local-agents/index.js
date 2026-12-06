@@ -42,6 +42,29 @@ const VERSION_FAIL_TTL_MS = 30_000
 // guards (this_session target, no background-task scheduling) still apply when
 // the bridged call executes.
 const BRIDGED_SCHEDULE_TOOLS = ['schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit']
+// Local patch 2026-12-05 (coding-memory-safe): a coding owner moved onto a CLI
+// keeps the read-only tools its own DSH Agent already holds. Denied by default:
+// only these exact names (or the schema-browse suffixes below) cross, and only
+// when the live Agent is scoped to them, so a server the Bot is off stays off.
+// Tool schemas reach DS Bot without a read-only flag, so nothing is admitted by
+// a verb in its name: several "get" tools spend money or start work. A bridged
+// call is emitted as a DSH tool call in the Bot's own Session, never run here.
+const BRIDGED_PARITY_TOOLS = [
+  'present',
+  'mcp__context7__resolve-library-id', 'mcp__context7__query-docs',
+  'mcp__mslearn__microsoft_docs_search', 'mcp__mslearn__microsoft_docs_fetch', 'mcp__mslearn__microsoft_code_sample_search',
+  'mcp__deepwiki__read_wiki_structure', 'mcp__deepwiki__read_wiki_contents', 'mcp__deepwiki__ask_wiki_question',
+  ...['get_file_contents', 'get_commit', 'get_label', 'get_latest_release', 'get_me', 'get_release_by_tag', 'get_tag',
+    'issue_read', 'list_branches', 'list_commits', 'list_issue_fields', 'list_issue_types', 'list_issues',
+    'list_pull_requests', 'list_releases', 'list_repository_collaborators', 'list_tags', 'pull_request_read',
+    'search_code', 'search_commits', 'search_issues', 'search_pull_requests', 'search_repositories', 'ui_get']
+    .map(name => `mcp__github__${name}`),
+]
+// The Postgres gateways' schema browsing; EXECUTE_SQL and EXPLAIN_QUERY (which
+// can run the query) stay off.
+const BRIDGED_PARITY_PATTERN = /^mcp__composio_vendors__CUSTOM_PG_[A-Z0-9]+_(?:LIST_SCHEMAS|LIST_OBJECTS|GET_OBJECT_DETAILS)$/
+export const bridgedParityTool = name => typeof name === 'string'
+  && (BRIDGED_PARITY_TOOLS.includes(name) || BRIDGED_PARITY_PATTERN.test(name))
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 const FORBIDDEN_WINDOW_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const safeWindowKey = value => typeof value === 'string' && value !== '' && !FORBIDDEN_WINDOW_KEYS.has(value)
@@ -112,9 +135,29 @@ function ownPresetOf(rt, sessionId) {
   return spec.sandbox === 'danger-full-access' && spec.approval !== 'never' ? 'workspace-write' : spec.sandbox
 }
 
-const spawnEngine = (kind, route, spec) => (kind === 'acp' ? new AcpEngine(route, spec, { findExecutable })
+const spawnEngine = (kind, route, spec, extra = {}) => (kind === 'acp' ? new AcpEngine(route, spec, { findExecutable })
   : kind === 'codex' ? new CodexEngine(route, spec, { findExecutable })
-    : new ClaudeEngine(route, spec, { findExecutable }))
+    : new ClaudeEngine(route, spec, { findExecutable, ...extra }))
+
+const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/
+// Local patch 2026-12-05 (coding-memory-safe): the skills the Session's own DSH
+// catalog advertises to the model, so a Claude Code launch can give back exactly
+// those, and no others, where the user's Claude Code settings hide them. A
+// catalog that cannot be read gives nothing back: the launch stays as it was.
+export async function modelSkillsOf(ctx, sessionId, { timeoutMs = 5_000 } = {}) {
+  if (typeof sessionId !== 'string' || sessionId === '') return []
+  const catalog = serviceOf(ctx, 'sessionSkillCatalog') ?? ctx?.get?.('sessionSkillCatalog')
+  if (typeof catalog?.list !== 'function') return []
+  try {
+    const value = await catalog.list({ sessionId }, AbortSignal.timeout(timeoutMs))
+    const skills = Array.isArray(value?.skills) ? value.skills : []
+    return [...new Set(skills
+      .filter(skill => skill?.modelInvocable === true && typeof skill.name === 'string' && SKILL_NAME.test(skill.name))
+      .map(skill => skill.name))].sort()
+  } catch {
+    return []
+  }
+}
 
 export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersion: checkVersion = probeVersion, now = Date.now } = {}) {
   const { ctx, state } = rt
@@ -331,7 +374,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
     customAgents,
     profiles,
     findExecutable,
-    spawnEngine,
+    spawnEngine: (kind, route, spec) => spawnEngine(kind, route, spec, { modelSkillsFor: sessionId => modelSkillsOf(ctx, sessionId) }),
     prepareSecretEnvForSession: (sessionId, signal) => rt.prepareSecretEnvForSession?.(sessionId, signal),
     secretEnvForSession: sessionId => rt.secretEnvForSession?.(sessionId),
     usedModels: route => usedRefs().map(ref => splitRef(ref)).filter(used => used?.provider === route).map(used => used.model),
@@ -401,10 +444,11 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
       // Read live scoped schemas from the active Agent when available so
       // `notifications/tools/list_changed` immediately serves fresh tools/list
       // without waiting for the next adapter.stream() turn.
-      const names = new Set([...rt.teamTools.map(def => def.name), 'approve_agent_action', ...BRIDGED_SCHEDULE_TOOLS])
+      const names = new Set([...rt.teamTools.map(def => def.name), 'approve_agent_action', ...BRIDGED_SCHEDULE_TOOLS, ...BRIDGED_PARITY_TOOLS])
+      const bridged = tool => names.has(tool?.name) || bridgedParityTool(tool?.name)
       const liveAgent = sessionId === undefined ? undefined : ctx.get?.('agents')?.get?.(sessionId)
       const live = liveAgent === undefined ? undefined : toolSchemasOf(ctx, liveAgent)
-      if (live !== undefined) return live.filter(tool => names.has(tool.name))
+      if (live !== undefined) return live.filter(bridged)
       // Under a PTC root whose bulk enumeration returns only `run_code` (or throws),
       // probe the registry per bridged tool name so Agent-scoped registrations and
       // restrictions remain authoritative (#2553).
@@ -412,7 +456,7 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
         const probed = toolSchemasByName(ctx, liveAgent, names)
         if (probed !== undefined && probed.length > 0) return probed
       }
-      const fromOptions = (options?.tools ?? []).filter(tool => names.has(tool.name))
+      const fromOptions = (options?.tools ?? []).filter(bridged)
       if (fromOptions.length > 0) return fromOptions
       // Last resort under a PTC-only stream (`options.tools === [run_code]`) when
       // the host cannot enumerate or look up bound tools by name: project the Bot's
