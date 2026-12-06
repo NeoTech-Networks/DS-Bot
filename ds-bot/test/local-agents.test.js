@@ -3628,9 +3628,10 @@ test('the loopback bridge carries the DSH schedule tools alongside the team tool
     assert.ok(bridged.includes(name), `${name} bridged`)
   }
   assert.ok(bridged.includes('message_bot'), 'team tools cross')
-  // The harness's own tools and unlisted Bot-side tools stay out.
-  for (const name of ['bash', 'read_file', 'delegate_work']) {
-    assert.ok(!bridged.includes(name), `${name} stays out`)
+  // A tool the CLI has natively stays out; the Agent's other tools cross (R1).
+  assert.ok(!bridged.includes('bash'), 'bash stays out')
+  for (const name of ['read_file', 'delegate_work']) {
+    assert.ok(bridged.includes(name), `${name} crosses`)
   }
 })
 
