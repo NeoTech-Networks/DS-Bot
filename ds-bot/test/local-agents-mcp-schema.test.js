@@ -173,10 +173,11 @@ test('LoopbackMcp without schemaBudget returns all tools verbatim with no meta-t
     assert.equal(list.length, 20)
     assert.ok(!list.some(t => t.name === META_LIST_TOOLS || t.name === META_CALL_TOOL))
 
-    // Without schemaBudget, meta-tool names are not intercepted.
+    // Without schemaBudget, meta-tool names are not served, so a direct call is refused.
     const reply = await postCall(mcp, META_LIST_TOOLS, {})
-    assert.equal(reply.content[0].text, `ran:${META_LIST_TOOLS}`)
-    assert.equal(calls.length, 1)
+    assert.equal(reply.isError, true)
+    assert.equal(reply.content[0].text, `Tool "${META_LIST_TOOLS}" is not available in this session.`)
+    assert.equal(calls.length, 0)
   } finally {
     mcp.close()
     mcp.server.closeAllConnections()
