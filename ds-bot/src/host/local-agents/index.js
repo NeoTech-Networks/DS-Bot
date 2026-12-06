@@ -60,14 +60,20 @@ const NATIVE_DUPLICATES = {
 }
 // An engine that cannot be named keeps the Claude Code rule, the narrower list.
 const nativeDuplicatesOf = engineKind => (engineKind === undefined || engineKind === 'claude' ? NATIVE_DUPLICATES.claude : NATIVE_DUPLICATES.other)
-// Left out with no CLI equivalent (a named loss): run_code, the code-mode
-// transport. DSH accepts it only from the model directly; each tool a program
-// could call is bridged on its own, but composing several in one program is lost.
-const DENIED_BRIDGE_TOOLS = new Set(['run_code'])
+// run_code is DSH's program transport, not a registered tool: it never crosses
+// from the Agent's own enumeration. It crosses only when the turn itself
+// declares it (a PTC root), taken from that turn's tool list; a bridged call to
+// it is the same model-direct run_code, so every call its program makes runs
+// through DSH's pre-execute policy, guards and approvals as a model program's.
+const RUN_CODE = 'run_code'
 export const bridgedAgentTool = (name, engineKind) => {
-  if (typeof name !== 'string' || name === '' || DENIED_BRIDGE_TOOLS.has(name)) return false
+  if (typeof name !== 'string' || name === '' || name === RUN_CODE) return false
   const native = nativeDuplicatesOf(engineKind)
   return !native.tools.has(name) && !native.prefixes.some(prefix => name.startsWith(prefix))
+}
+const declaredRunCode = (options) => {
+  const transport = Array.isArray(options?.tools) ? options.tools.find(tool => tool?.name === RUN_CODE) : undefined
+  return transport === undefined ? undefined : { name: RUN_CODE, description: transport.description, parameters: transport.parameters }
 }
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 const FORBIDDEN_WINDOW_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
@@ -453,26 +459,27 @@ export function install(rt, { probeSignIn: checkSignIn = probeSignIn, probeVersi
       const route = options?.provider
       const engineKind = typeof route === 'string' ? engineSpecOf(route, customAgents(), profiles(), { home: rt.home })?.kind : undefined
       const bridged = tool => bridgedAgentTool(tool?.name, engineKind)
+      const transport = declaredRunCode(options)
+      const withTransport = list => (transport === undefined ? list : [...list, transport])
       const liveAgent = sessionId === undefined ? undefined : ctx.get?.('agents')?.get?.(sessionId)
       const live = liveAgent === undefined ? undefined : toolSchemasOf(ctx, liveAgent)
-      if (live !== undefined) return live.filter(bridged)
+      if (live !== undefined) return withTransport(live.filter(bridged))
       // Under a PTC root whose bulk enumeration returns only `run_code` (or throws),
       // probe the registry per bridged tool name so Agent-scoped registrations and
       // restrictions remain authoritative (#2553).
       if (liveAgent !== undefined) {
         const probed = toolSchemasByName(ctx, liveAgent, names)
-        if (probed !== undefined && probed.length > 0) return probed
+        if (probed !== undefined && probed.length > 0) return withTransport(probed)
       }
       const fromOptions = (options?.tools ?? []).filter(bridged)
-      if (fromOptions.length > 0) return fromOptions
+      if (fromOptions.length > 0) return withTransport(fromOptions)
       // Last resort under a PTC-only stream (`options.tools === [run_code]`) when
       // the host cannot enumerate or look up bound tools by name: project the Bot's
       // currently scoped team/local-agent tools directly.
-      const ptcOnly = Array.isArray(options?.tools) && options.tools.some(tool => tool?.name === 'run_code')
-      if (ptcOnly && sessionId !== undefined && typeof rt.scopedToolsOf === 'function') {
-        return rt.scopedToolsOf(sessionId).filter(bridged)
+      if (transport !== undefined && sessionId !== undefined && typeof rt.scopedToolsOf === 'function') {
+        return withTransport(rt.scopedToolsOf(sessionId).filter(bridged))
       }
-      return []
+      return withTransport([])
     },
   })
 
