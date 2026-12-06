@@ -1067,11 +1067,12 @@ test('#2553 P1-5 real DSH PtcExecutor root: local-agent bridge discovers and exe
       assert.ok(installedAdapter, 'local-agent adapter registered')
 
       // 1. Discovery check: toolsFor discovers message_bot + approve_agent_action (not bash)
-      //    even though assembled.tools only contains [{ name: 'run_code' }].
+      //    even though assembled.tools only contains [{ name: 'run_code' }], and
+      //    carries the turn's own run_code transport (coding-memory-safe P4d).
       const discovered = installedAdapter.deps.toolsFor({ tools: assembled.tools, sessionId: 'ptc-bot' })
       assert.deepEqual(
         discovered.map(tool => tool.name).sort(),
-        ['approve_agent_action', 'message_bot'],
+        ['approve_agent_action', 'message_bot', 'run_code'],
         'bridge discovers bound bridged tools and excludes host-native bash under real PTC root',
       )
 
@@ -1685,4 +1686,195 @@ test('#2553 P1b DSH 0.2.3-alpha.3 root: inherited scheduling tools enter the loc
     ['message_bot', 'schedule_list'],
     'an inherited scheduling tool the root cannot enumerate is discovered as a program binding',
   )
+})
+
+// ---------------------------------------------------------------------------
+// coding-memory-safe P4d: the CLI composes tool calls in one run_code program
+// ---------------------------------------------------------------------------
+
+test('P4d real DSH PtcExecutor: a bridged run_code program loops, filters and fans out under the same DSH pipeline as a model program', async t => {
+  const [{ mountAgentLoopTestDependencies, provideWorkingDirectoryFixture }, { PtcRuntime }] = await Promise.all([
+    import('@deepseek-ai/dsh-agent-loop-testkit'),
+    import('@deepseek-ai/dsh-ptc-runtime'),
+  ])
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
+  const fakeAcp = fileURLToPath(new URL('./fixtures/fake-acp.mjs', import.meta.url))
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  class BodyPtcRuntime extends PtcRuntime {
+    language = 'typescript'
+    isolation = 'test'
+    get programFormat() { return 'function-body' }
+    resolve(request) { return { ...request, cwd: process.cwd(), timeoutMs: 120_000 } }
+    async run(spec) {
+      const bindings = spec.bindings.find(binding => binding.global === 'tools').functions
+      try {
+        const value = await new AsyncFunction('tools', 'console', spec.program)(bindings, { log: () => {} })
+        return { logs: [], ...(value === undefined ? {} : { value }) }
+      } catch (error) {
+        return { logs: [], error: { kind: 'exception', message: error.message } }
+      }
+    }
+  }
+  await ctx.plugin(BodyPtcRuntime)
+  await mountAgentLoopTestDependencies(ctx, { tools: { mode: 'ptc' } })
+  await provideWorkingDirectoryFixture(ctx)
+
+  const agent = {
+    id: 'p4d-bot',
+    session: { id: 'p4d-bot', header: { cwd: process.cwd() }, append(type, data) { return { type, data } } },
+  }
+  const agentScope = createScope(ctx, agent)
+  agent.ctx = agentScope.ctx
+  t.after(() => agentScope.dispose())
+
+  // The same DSH checks a model program meets: an ordered pre-execute policy
+  // (recorded) and a guard that closes one recipient.
+  const preExecuted = []
+  ctx.on('tools/pre-execute', async (exec, next) => {
+    preExecuted.push({ name: exec.name, nested: exec.parent !== undefined })
+    return next()
+  })
+  ctx.tools.guard(exec => (exec.name === 'message_bot' && exec.arguments?.bot === 'Blocked' ? 'stub guard: Blocked is closed' : undefined))
+  const received = []
+  const messageBotDef = defineTool({
+    name: 'message_bot',
+    description: 'Message another Bot',
+    parameters: { bot: { type: 'string' }, text: { type: 'string' } },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    execute: async (args) => { received.push(args.bot); return `${args.bot} got it` },
+  })
+  let unregister
+  await agent.ctx.plugin({ inject: ['tools'], apply(scopedCtx) { unregister = scopedCtx.tools.register(messageBotDef) } })
+
+  const assembled = await ctx.systemPrompt.assemble({ scope: agent })
+  assert.deepEqual(assembled.tools.map(tool => tool.name), ['run_code'], 'a PTC turn declares only run_code')
+
+  const registeredAdapters = []
+  const localCtx = fakeContext()
+  localCtx.get = name => (name === 'llm' ? localCtx.llm : name === 'agents' ? { get: id => (id === 'p4d-bot' ? agent : undefined), list: () => [agent] } : ctx.get(name))
+  localCtx.reflect = { get: name => localCtx.get(name) }
+  localCtx.tools = ctx.tools
+  localCtx.llm = {
+    listProviders: () => [],
+    registerAdapter: (routes, adapter) => {
+      registeredAdapters.push({ routes, adapter })
+      const handle = () => {}
+      handle.replace = () => {}
+      return handle
+    },
+  }
+  const localRt = {
+    ctx: localCtx,
+    state: { bots: {}, localAgents: { custom: [{ id: 'fake', name: 'Fake ACP', command: process.execPath, args: [fakeAcp] }], sessions: {} } },
+    teamTools: [messageBotDef],
+    warn() {},
+    save: async () => {},
+  }
+  installLocalAgents(localRt)
+  t.after(() => localCtx.dispose())
+  const installed = registeredAdapters[0]?.adapter
+  assert.ok(installed, 'local-agent adapter registered')
+  assert.ok(installed.deps.toolsFor({ tools: assembled.tools, sessionId: 'p4d-bot' }).some(tool => tool.name === 'run_code'), 'the PTC turn bridges run_code')
+
+  const cwd = mkdtempSync(join(tmpdir(), 'dsb-p4d-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const records = {}
+  const adapter = new LocalAgentAdapter({
+    rt: { warn: () => {} },
+    customAgents: () => [{ id: 'fake', name: 'Fake ACP', command: process.execPath, args: [] }],
+    findExecutable: path => path,
+    spawnEngine: (_kind, route, spec) => new AcpEngine(route, { ...spec, command: process.execPath, args: [fakeAcp] }, { findExecutable: path => path }),
+    record: id => records[id],
+    saveRecord: (id, rec) => { records[id] = rec },
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => cwd,
+    probeCwd: () => cwd,
+    ptcRuntime: () => ctx.get('ptcRuntime'),
+    toolsFor: (opts, sid) => installed.deps.toolsFor(opts, sid),
+  })
+  t.after(() => adapter.dispose())
+
+  // The CLI's turn stays open; meanwhile it calls the bridged run_code itself.
+  const collected = (async () => {
+    const out = { calls: [], finish: undefined }
+    for await (const chunk of adapter.stream({
+      provider: 'local-acp-fake',
+      model: 'default',
+      sessionId: 'p4d-bot',
+      messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'hang' }], source: { kind: 'user' } }],
+      tools: assembled.tools,
+      signal: AbortSignal.timeout(30_000),
+    })) {
+      if (chunk.type === 'block-end' && chunk.block?.type === 'tool-call') out.calls.push(chunk.block)
+      else if (chunk.type === 'finish') out.finish = chunk.reason
+    }
+    return out
+  })()
+  let live
+  for (let i = 0; i < 250 && live?.mcp === undefined; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 20))
+    live = adapter.live.get('p4d-bot')
+  }
+  assert.ok(live?.mcp !== undefined, 'the loopback server is up')
+  // Loops, filters and fans out in one program: four sends in parallel, the
+  // closed recipient's refusal caught inside the program, the rest filtered.
+  const program = {
+    description: 'Fan out and filter',
+    code: [
+      "const names = ['Kai', 'Ada', 'Blocked', 'Lee']",
+      "const results = await Promise.all(names.map(bot => tools.message_bot({ bot, text: 'hi' }).then(value => ({ bot, ok: true, value }), error => ({ bot, ok: false, error: String(error.message) }))))",
+      "return 'sent:' + results.filter(r => r.ok).map(r => r.bot).join(',') + '|refused:' + results.filter(r => !r.ok).map(r => r.error).join(';')",
+    ].join('\n'),
+  }
+  const ac = new AbortController()
+  t.after(() => ac.abort())
+  const mcpResponse = fetch(live.mcp.url, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${live.mcp.token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'run_code', arguments: program } }),
+    signal: ac.signal,
+  }).then(response => response.text()).catch(() => '')
+  const first = await collected
+  assert.equal(first.finish?.kind, 'tool-calls', 'the bridged program suspends the turn for DSH')
+  assert.equal(first.calls.length, 1)
+  assert.equal(first.calls[0].name, 'run_code', 'a bridged run_code is the model-direct transport, not re-wrapped')
+  assert.deepEqual(JSON.parse(first.calls[0].arguments), program, 'the program reaches DSH unchanged')
+
+  const run = async (block) => {
+    const batch = await ctx.tools.execute({ calls: [block], agent, log: { turn: 1, step: 1 }, signal: AbortSignal.timeout(30_000) })
+    const result = batch.results[0].result
+    return { isError: result.isError === true, text: result.content.map(block => block.text ?? '').join('\n') }
+  }
+  const bridged = await run(first.calls[0])
+  assert.equal(bridged.isError, false, `bridged program ran: ${bridged.text}`)
+  assert.match(bridged.text, /sent:Kai,Ada,Lee\|refused:.*Blocked is closed/, 'loop, fan-out and filter composed in one program')
+  assert.deepEqual(received.sort(), ['Ada', 'Kai', 'Lee'], 'the guard kept Blocked from running')
+  const nestedFromBridge = preExecuted.filter(entry => entry.name === 'message_bot' && entry.nested).length
+  assert.equal(nestedFromBridge, 4, 'every nested call met the pre-execute policy')
+
+  // The same program from the model: identical result, identical checks.
+  const fromModel = await run({ ...first.calls[0], id: 'model-1' })
+  assert.deepEqual(fromModel, bridged, 'same nested refusal, same text, as a model program')
+  assert.equal(preExecuted.filter(entry => entry.name === 'message_bot' && entry.nested).length, 8)
+  assert.deepEqual(received.length, 6)
+
+  // The CLI gets DSH's answer; nothing ran in DS Bot.
+  live.pending.get(first.calls[0].id).resolve({ text: bridged.text })
+  assert.match(await mcpResponse, /sent:Kai,Ada,Lee/)
+
+  // A tool removed from scope is gone at execution, for the bridge as for the model.
+  unregister()
+  const afterRemoval = { ...first.calls[0], id: 'bridged-2', arguments: JSON.stringify({ description: 'Send once', code: "return await tools.message_bot({ bot: 'Kai', text: 'again' })" }) }
+  const removedBridge = await run(afterRemoval)
+  const removedModel = await run({ ...afterRemoval, id: 'model-2' })
+  assert.equal(removedBridge.isError, true, 'a removed tool cannot be called from a bridged program')
+  assert.deepEqual(removedModel, removedBridge, 'the model program is refused the same way')
+  assert.equal(received.length, 6, 'nothing ran after the removal')
+
+  // A direct bound-tool name is still refused by the PTC root, and a native
+  // turn never lists run_code to the CLI.
+  const direct = await run({ type: 'tool-call', id: 'direct-3', name: 'message_bot', arguments: JSON.stringify({ bot: 'Kai' }) })
+  assert.equal(direct.isError, true)
+  assert.ok(!installed.deps.toolsFor({ tools: [], sessionId: 'p4d-bot' }).some(tool => tool.name === 'run_code'), 'no declared run_code, none bridged')
 })
