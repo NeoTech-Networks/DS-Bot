@@ -465,6 +465,7 @@ export class LoopbackMcp {
 
     let targetName = params?.name
     let targetArgs = params?.arguments ?? {}
+    let delegated = false
     if (this.schemaBudget !== undefined && (targetName === META_LIST_TOOLS || targetName === META_CALL_TOOL)) {
       const shadowed = this.liveTools().some(item => item?.name === targetName)
       if (!shadowed) {
@@ -479,7 +480,14 @@ export class LoopbackMcp {
         }
         targetName = resolved.name
         targetArgs = resolved.arguments
+        delegated = true
       }
+    }
+    // tools/list only narrows what the CLI is shown; DSH runs any name visible
+    // to the Bot's Agent. A direct call must name a tool listed right now.
+    if (!delegated && !this.liveTools().some(item => item?.name === targetName)) {
+      respondImmediately({ isError: true, text: `Tool "${targetName}" is not available in this session.` })
+      return
     }
 
     let settled = false
