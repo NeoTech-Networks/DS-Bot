@@ -398,6 +398,10 @@ export interface HostRuntime {
   createRoom: any
   /** @owner src/host/roster.js */
   createSession: any
+  /** @owner src/host/credit-guard.js */
+  creditGuardCheck: any
+  /** @owner src/host/credit-guard.js */
+  creditGuardView: any
   /** @owner index.js */
   ctx: any
   /** @owner src/host/release-notes.js */
@@ -1856,6 +1860,8 @@ export interface HostRuntime {
   imRemoveDrainProbe?: any
   /** @externalHook test write-barrier hook in im/index.js */
   imRuntimeWriteBarrier?: any
+  /** @externalHook [local] test retry delay override in im/index.js */
+  imSendRetryMs?: any
   /** @externalHook test/host memory snapshot size hook in parts.js */
   memorySnapshotBytes?: any
   /** @externalHook desktop Electron host opener in engine-settings.js */
@@ -1882,6 +1888,8 @@ export interface HostRuntime {
   schedulerRetryMaxMs?: any
   /** @externalHook test shell detection override in workspace-panel.js */
   shellDetectOptions?: any
+  /** @externalHook [local] test stale-work age override in dsh-adapter.js */
+  staleRunningWorkMs?: any
   /** @externalHook test platform override in workspace-panel.js */
   watchPlatform?: any
   /** @externalHook test watcher override in workspace-panel.js */
