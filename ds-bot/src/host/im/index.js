@@ -2934,7 +2934,11 @@ export function install(rt) {
           : viewCardText({ title: view.title, view: view.view })
         const choices = view.issueDraft === undefined ? imViewChoices(view.view) : []
         const described = optionDescriptions(view.view)
-        const picks = choices.length === 0 ? '' : `\n${choices.map((choice, index) => `${index + 1}. ${choice.label}${described.has(choice.label) ? ` - ${described.get(choice.label)}` : ''}`).join('\n')}\n(${text('numbers')})`
+        // A card answered by code lists its options in the reply lines by label only, so
+        // the descriptions the app shows go with the body, once.
+        const picks = choices.length === 0
+          ? (view.issueDraft === undefined && described.size > 0 ? `\n${[...described].map(([label, about]) => `- ${label}: ${about}`).join('\n')}` : '')
+          : `\n${choices.map((choice, index) => `${index + 1}. ${choice.label}${described.has(choice.label) ? ` - ${described.get(choice.label)}` : ''}`).join('\n')}\n(${text('numbers')})`
         const buttons = imPlatform(conn.platform)?.buttons === true && choices.length > 0
           ? choices.map((choice, index) => ({ data: `v:${view.id}:${index}`, label: choice.label })) : undefined
         await sendCard(conn, cardKey, targets, `${text('viewShow', { bot: bot.name })}${form !== '' ? `\n${form}` : view.title ? `\n${view.title}` : ''}${picks}`, buttons, choices.length > 0,

@@ -331,6 +331,33 @@ test('A9: a form card adds its reply lines without what the card does not draw',
   assertNothingHidden(outbound(s))
 })
 
+test('A10: a card with inputs and options keeps each description once, and a typed !card answers it', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  await tm(s, topicChat('dm-u1', 7, 'Pricing'), 'mixed card?')
+  s.imTurn(1)
+  s.fake.sent.length = 0
+  await s.rt.teamTools.find(tool => tool.name === 'show_view').execute({ title: 'Privacy', view: { type: 'stack', let: PRIVACY_LET, children: [
+    ...PRIVACY_INPUTS,
+    ...PRIVACY_PARTS,
+    { type: 'options', id: 'pick', options: [{ label: 'Go', description: 'Visible option description.' }, { label: 'Stop', description: 'Second visible description.' }] },
+  ] } }, { agent: { id: 'a' }, concludeTurn() {} })
+  const view = s.rt.state.views.a
+  const card = await waitFor(() => s.fake.sent.find(job => /Card V\d+/.test(job.text ?? '')), 'the mixed card was not sent')
+  assert.deepEqual(s.fake.sent.map(job => job.chat.key), ['dm-u1#7'], 'one message, to the topic that asked')
+  for (const about of ['Visible option description.', 'Second visible description.']) {
+    assert.equal(card.text.split(about).length - 1, 1, `${about} once\nin: ${card.text}`)
+  }
+  for (const shown of ['**Privacy**', '**Total:** 37.50', APP_PANEL, '- Go: Visible option description.', '1. Go', '2. Stop', '1: Price']) assert.ok(card.text.includes(shown), `${shown}\nin: ${card.text}`)
+  assert.ok(card.text.indexOf('- Go: Visible option description.') < card.text.indexOf('Card V'), 'descriptions sit with the body, before the reply lines')
+  assertNothingHidden(outbound(s))
+  const code = /Card (V\d+)/.exec(card.text)[1]
+  await tm(s, topicChat('dm-u1', 7, 'Pricing'), `!card ${code} 2\n2: 4`)
+  await waitFor(() => s.rt.state.views.a === undefined, 'the typed !card answer did not close the card')
+  const answer = JSON.parse(s.agentOf('a').lastFollowup.content[0].text).answers[0]
+  assert.deepEqual({ id: answer.id, action: answer.action, values: answer.values }, { id: view.id, action: 'pick', values: { selected: ['Stop'], inputs: { price: 12.5, qty: 4 } } })
+})
+
 test('A6: on first-and-last, a view still goes out at once, after the text it followed', async (t) => {
   const s = await start({ notify: 'bookends' })
   t.after(s.stop)
