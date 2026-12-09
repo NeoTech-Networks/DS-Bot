@@ -19,6 +19,7 @@ import { adapters } from './platforms/index.js'
 import { boundedFetch } from './platforms/media.js'
 import { imViewChoices } from './view-choices.js'
 import { imViewFormText, isLegacyImViewFormAnswer, parseImViewForm } from './view-form.js'
+import { optionDescriptions, viewImText } from './view-text.js'
 
 const RECONCILE_MS = 15_000
 const RUNTIME_SAVE_MS = 400
@@ -2926,9 +2927,14 @@ export function install(rt) {
         // Bot (or the group that owns this Session), not only the chat that started the turn.
         const targets = owner !== undefined ? listeners(conn, { roomId: owner.roomId }) : botCardTargets(conn, botId)
         flushHeld(botId)
-        const form = viewCardText({ title: view.title, view: view.view })
+        // [2026-12-09 local] The card says the whole question and each option's description,
+        // not the one-line history summary. An issue draft keeps its short summary.
+        const form = view.issueDraft === undefined
+          ? viewImText({ title: view.title, view: view.view }, { controls: false })
+          : viewCardText({ title: view.title, view: view.view })
         const choices = view.issueDraft === undefined ? imViewChoices(view.view) : []
-        const picks = choices.length === 0 ? '' : `\n${choices.map((choice, index) => `${index + 1}. ${choice.label}`).join('\n')}\n(${text('numbers')})`
+        const described = optionDescriptions(view.view)
+        const picks = choices.length === 0 ? '' : `\n${choices.map((choice, index) => `${index + 1}. ${choice.label}${described.has(choice.label) ? ` - ${described.get(choice.label)}` : ''}`).join('\n')}\n(${text('numbers')})`
         const buttons = imPlatform(conn.platform)?.buttons === true && choices.length > 0
           ? choices.map((choice, index) => ({ data: `v:${view.id}:${index}`, label: choice.label })) : undefined
         await sendCard(conn, cardKey, targets, `${text('viewShow', { bot: bot.name })}${form !== '' ? `\n${form}` : view.title ? `\n${view.title}` : ''}${picks}`, buttons, choices.length > 0,
@@ -4606,7 +4612,9 @@ export function install(rt) {
       if (item.kind === 'view' && item.pending === true) continue
       if (item.kind === 'view') {
         flushHeld(botId)
-        mirror(botId, viewCardText({ title: item.title, view: item.view }) || (item.title ?? ''), () => true, session.id)
+        // [2026-12-09 local] The whole view, not the one-line history summary. Who hears it
+        // is unchanged: every turn, every setting, as before.
+        mirror(botId, viewImText({ title: item.title, view: item.view }) || (item.title ?? ''), () => true, session.id)
         continue
       }
       if (item.kind !== 'bot' || peerTurn) continue
