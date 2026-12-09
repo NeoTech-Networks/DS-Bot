@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { viewCardText } from '../src/host/parts.js'
-import { optionDescriptions, viewImText } from '../src/host/im/view-text.js'
+import { APP_PANEL, optionDescriptions, viewImText } from '../src/host/im/view-text.js'
 
 const ANSWER = [
   '> 💬 **You asked:** "were any of your backlinks lost this month for the client site?"',
@@ -73,8 +73,8 @@ test('only what the card shows: no answer controls, no form values, no sandboxed
     ],
   }
   const text = viewImText({ title: 'Draft', view }, { controls: false })
-  assert.equal(text, '**Draft**\n\nSend the draft?\n\nA preview of the draft')
-  for (const hidden of ['INTERNAL MARKUP', 'PREFILLED SECRET', 'Goes out now.', 'Yes']) assert.ok(!text.includes(hidden), hidden)
+  assert.equal(text, `**Draft**\n\nSend the draft?\n\n${APP_PANEL}`)
+  for (const hidden of ['INTERNAL MARKUP', 'A preview of the draft', 'PREFILLED SECRET', 'Goes out now.', 'Yes']) assert.ok(!text.includes(hidden), hidden)
 })
 
 test('a view the tool would refuse gives no text, and a title alone stays a title', () => {

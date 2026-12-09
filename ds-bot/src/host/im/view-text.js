@@ -5,6 +5,8 @@
 // set them, and one blank line between components.
 import { asText, checkShownView, inputDefault, resolve, viewScope } from 'deep-view/core'
 
+export const APP_PANEL = '(An interactive panel: open this card in the app to see it.)'
+
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 
 function percentOf(node, value) {
@@ -67,9 +69,10 @@ export function viewImText({ title, view } = {}, { controls = true } = {}) {
           .filter(item => isRecord(item) && item.label)
           .map(item => `- ${asText(item.label)}${item.url ? `: ${asText(item.url)}` : ''}`).join('\n\n'))
         return
-      // Only the Bot's own summary: the sandboxed markup is not chat text.
+      // A fixed notice: the markup is not chat text, and the summary is only the
+      // frame's accessible title in the app, never drawn on the card.
       case 'html':
-        if (node.summary) parts.push(asText(node.summary))
+        parts.push(APP_PANEL)
         return
       case 'slider': case 'number': case 'choice': case 'toggle': {
         if (!controls) return

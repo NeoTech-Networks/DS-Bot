@@ -10,6 +10,7 @@ import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 import { adapters } from '../src/host/im/platforms/index.js'
 import { chunkTelegram } from '../src/host/im/format.js'
+import { APP_PANEL } from '../src/host/im/view-text.js'
 
 const fakeAdapter = () => {
   const sent = []
@@ -260,6 +261,74 @@ test('A5: a typed number answers the card it belongs to', async (t) => {
   const answer = JSON.parse(s.agentOf('a').lastFollowup.content[0].text).answers[0]
   assert.deepEqual({ id: answer.id, action: answer.action, values: answer.values }, { id: view.id, action: 'pick', values: { selected: ['Skip'] } })
   assert.equal(answer.answeredBy?.via, 'telegram')
+})
+
+// Whole outbound messages: what the card draws goes out, what it does not draw never does.
+const HIDDEN = { summary: 'HIDDENSUMMARY3386', markup: 'HIDDENMARKUP2275', unusedLet: 'HIDDENLET1164', placeholder: 'HIDDENPLACEHOLDER8842' }
+// A card with inputs answers by !card code; one without them answers by buttons.
+const PRIVACY_INPUTS = [
+  { type: 'number', id: 'price', label: 'Price', value: 12.5 },
+  { type: 'number', id: 'qty', label: 'Qty', value: 3 },
+]
+const PRIVACY_PARTS = [
+  { type: 'text', text: 'Visible lead text for the privacy check.' },
+  { type: 'metric', label: 'Total', value: { '=': 'total' } },
+  { type: 'table', columns: [{ key: 'd', label: 'Domain' }], rows: [['visible-row.example']] },
+  { type: 'html', html: `<p>${HIDDEN.markup}</p>`, summary: `A panel whose accessible title is ${HIDDEN.summary}` },
+]
+const PRIVACY_LET = { unused: `'${HIDDEN.unusedLet}'`, total: 'fixed(12.5 * 3, 2)' }
+const outbound = s => s.fake.sent.map(job => job.text ?? '').join('\n')
+const assertNothingHidden = text => { for (const [name, marker] of Object.entries(HIDDEN)) assert.ok(!text.includes(marker), `${name} reached IM`) }
+
+test('A7: a display-only view sends what it draws and nothing it does not', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  await dm(s, 'privacy?')
+  s.imTurn(1)
+  s.fake.sent.length = 0
+  s.showDisplay(1, 'Privacy', { type: 'stack', let: PRIVACY_LET, children: [...PRIVACY_INPUTS, ...PRIVACY_PARTS] })
+  await settle()
+  assert.equal(s.fake.sent.length, 1)
+  assert.equal(s.fake.sent[0].chat.key, 'dm-u1')
+  assert.equal(outbound(s), ['**Privacy**', 'Price: 12.5', 'Qty: 3', 'Visible lead text for the privacy check.', '**Total:** 37.50', '- Domain: visible-row.example', APP_PANEL].join('\n\n'))
+  assertNothingHidden(outbound(s))
+})
+
+test('A8: a decision card sends its whole drawn body and buttons, and nothing it does not draw', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  await dm(s, 'privacy card?')
+  s.imTurn(1)
+  s.fake.sent.length = 0
+  await s.rt.teamTools.find(tool => tool.name === 'show_view').execute({ title: 'Privacy', view: { type: 'stack', let: PRIVACY_LET, children: [
+    ...PRIVACY_PARTS,
+    { type: 'options', id: 'pick', options: [{ label: 'Go', description: 'Visible option description.' }, { label: 'Stop' }] },
+  ] } }, { agent: { id: 'a' }, concludeTurn() {} })
+  const view = s.rt.state.views.a
+  const card = await waitFor(() => s.fake.sent.find(job => job.buttons?.length), 'the card was not sent')
+  assert.equal(s.fake.sent.length, 1)
+  for (const shown of ['**Privacy**', 'Visible lead text for the privacy check.', '**Total:** 37.50', '- Domain: visible-row.example', APP_PANEL, 'Go - Visible option description.']) assert.ok(card.text.includes(shown), `${shown}\nin: ${card.text}`)
+  assert.deepEqual(card.buttons.map(button => button.data), [`v:${view.id}:0`, `v:${view.id}:1`, `t:v:${view.id}`])
+  assertNothingHidden(outbound(s))
+})
+
+test('A9: a form card adds its reply lines without what the card does not draw', async (t) => {
+  // The !card reply lines (view-form.js) list each field's default; that output is
+  // unchanged here and tracked separately, so this checks only the markers above.
+  const s = await start()
+  t.after(s.stop)
+  await dm(s, 'privacy form?')
+  s.imTurn(1)
+  s.fake.sent.length = 0
+  await s.rt.teamTools.find(tool => tool.name === 'show_view').execute({ title: 'Privacy', view: { type: 'stack', let: PRIVACY_LET, children: [
+    ...PRIVACY_INPUTS,
+    ...PRIVACY_PARTS,
+    { type: 'form', id: 'f', fields: [{ id: 'name', label: 'Name', placeholder: HIDDEN.placeholder }] },
+  ] } }, { agent: { id: 'a' }, concludeTurn() {} })
+  const card = await waitFor(() => s.fake.sent.find(job => /Card V\d+/.test(job.text ?? '')), 'the form card was not sent')
+  assert.equal(s.fake.sent.length, 1)
+  for (const shown of ['**Privacy**', 'Visible lead text for the privacy check.', '**Total:** 37.50', APP_PANEL, '1: Price', '3: Name']) assert.ok(card.text.includes(shown), `${shown}\nin: ${card.text}`)
+  assertNothingHidden(outbound(s))
 })
 
 test('A6: on first-and-last, a view still goes out at once, after the text it followed', async (t) => {
