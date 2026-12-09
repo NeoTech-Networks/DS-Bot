@@ -79,7 +79,6 @@ async function start() {
   const real = adapters.telegram
   adapters.telegram = fake
   const rt = createRuntime(ctx, { home })
-  rt.imSendRetryMs = 1
   const emitEvent = (sessionId, type, data) => {
     for (const listener of ctx.listeners.get('session/event') ?? []) {
       if (listener.length >= 2) listener({ id: sessionId }, { type, data, time: Date.now() })
@@ -114,29 +113,20 @@ const failNext = (s, count) => {
 
 const notices = s => s.fake.sent.filter(job => /did not reach the Bot/.test(job.text ?? ''))
 
-test('a delivery that throws once is retried and reaches the Bot, with no resend notice', async (t) => {
+// Since 0.4.9 a failed delivery goes back to the adapter (Telegram re-polls the update), so
+// nothing tells the chat to resend, and the redelivery reaches the Bot.
+test('a delivery that throws is handed back for redelivery, with no resend notice', async (t) => {
   const s = await start()
   t.after(s.stop)
   failNext(s, 1)
   s.fake.sent.length = 0
+  await assert.rejects(s.dm('please check the invoices'), /session observation was aborted/)
+  assert.equal(s.prompts.length, 0)
   await s.dm('please check the invoices')
-  assert.equal(s.prompts.length, 1, 'the retry delivers the message')
+  assert.equal(s.prompts.length, 1, 'the redelivery delivers the message')
   assert.deepEqual(s.prompts[0].content, [{ type: 'text', text: 'please check the invoices' }])
   await delay(20)
-  assert.equal(notices(s).length, 0, 'a delivered message sends no notice')
-})
-
-test('a delivery that throws twice tells the chat to resend and does not reach the Bot', async (t) => {
-  const s = await start()
-  t.after(s.stop)
-  failNext(s, 2)
-  s.fake.sent.length = 0
-  // The connection handler logs the failure; the message itself is not admitted.
-  await s.dm('please check the invoices')
-  assert.equal(s.prompts.length, 0)
-  await delay(20)
-  assert.equal(notices(s).length, 1, 'the chat is told once')
-  assert.equal(notices(s)[0].chat.key, 'dm-u1')
+  assert.equal(notices(s).length, 0, 'no resend notice')
 })
 
 test('a blank or zero-width-only reply is not sent to the chat; text still is', async (t) => {

@@ -1860,8 +1860,6 @@ export interface HostRuntime {
   imRemoveDrainProbe?: any
   /** @externalHook test write-barrier hook in im/index.js */
   imRuntimeWriteBarrier?: any
-  /** @externalHook [local] test retry delay override in im/index.js */
-  imSendRetryMs?: any
   /** @externalHook test/host memory snapshot size hook in parts.js */
   memorySnapshotBytes?: any
   /** @externalHook desktop Electron host opener in engine-settings.js */
