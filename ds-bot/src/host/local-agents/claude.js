@@ -27,6 +27,7 @@ const DEFAULT_SYSTEM_FILE_THRESHOLD = process.platform === 'win32' ? 4_000 : 64_
 export class ClaudeEngine {
   constructor(route, engine, {
     findExecutable,
+    onQuotaUpdate,
     systemFileThreshold = DEFAULT_SYSTEM_FILE_THRESHOLD,
     resultGraceMs = DEFAULT_RESULT_GRACE_MS,
     resultFallbackMs = DEFAULT_RESULT_FALLBACK_MS,
@@ -36,6 +37,7 @@ export class ClaudeEngine {
     this.engine = engine
     this.findExecutable = findExecutable
     this.modelSkillsFor = modelSkillsFor
+    this.onQuotaUpdate = onQuotaUpdate
     this.systemFileThreshold = systemFileThreshold
     this.resultGraceMs = resultGraceMs
     this.resultFallbackMs = resultFallbackMs
@@ -43,6 +45,7 @@ export class ClaudeEngine {
     this.noPartialMessages = false
     this.noHookEvents = false
     this.noAddDir = false
+    this.noDisallowedTools = false
     this.forkSupported = undefined
     this.sessions = new Map()
   }
@@ -228,6 +231,14 @@ class ClaudeSession {
     }
     if (mcp !== undefined) mcpServers.dsbot = { type: 'http', url: mcp.url, headers: { Authorization: `Bearer ${mcp.token}` } }
     args.push('--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers }))
+    // Print mode has no interactive TTY: hide Claude Code's built-in
+    // AskUserQuestion tool so the model uses DS Bot's MCP ask_user card (or
+    // plain text) instead of hitting a silent "user did not answer" failure (#3315).
+    if (!this.engine.noDisallowedTools) {
+      args.push('--disallowedTools', 'AskUserQuestion')
+      this.usedDisallowedTools = true
+    }
+    this.hasMcp = mcp !== undefined
     if (mcp !== undefined) {
       // DS Bot's own team tools need no approval, as for a model-backed Bot:
       // toolsFor() already narrowed what this Bot may call.
@@ -311,6 +322,10 @@ class ClaudeSession {
       }
       if (this.usedAddDir === true && /unknown option.*add-dir|unrecognized option.*add-dir/i.test(stderr)) {
         this.engine.noAddDir = true
+        this.cliFlagUnsupported = true
+      }
+      if (this.usedDisallowedTools === true && /unknown option.*disallowed-?tools|unrecognized option.*disallowed-?tools/i.test(stderr)) {
+        this.engine.noDisallowedTools = true
         this.cliFlagUnsupported = true
       }
       if (this.usedForkSession === true && /unknown option.*fork-session|unrecognized option.*fork-session/i.test(stderr)) {
@@ -540,8 +555,27 @@ class ClaudeSession {
         if (request.subtype === 'can_use_tool') {
           this.cancelResultTimer()
           const requestId = event.request_id
-          if (requestId !== undefined) this.pendingPermissions.add(requestId)
           const tool = request.tool_name ?? 'tool'
+          // Defense-in-depth (#3315): if an older or fallback CLI still routes
+          // built-in AskUserQuestion through can_use_tool, deny it directly
+          // instead of showing an approval card or returning empty answers.
+          if (tool === 'AskUserQuestion') {
+            this.write({
+              type: 'control_response',
+              response: {
+                subtype: 'success',
+                request_id: requestId,
+                response: {
+                  behavior: 'deny',
+                  message: this.hasMcp
+                    ? 'AskUserQuestion is unavailable in headless mode. Use the ask_user tool (mcp__dsbot__ask_user) if available, or ask the user directly in plain text.'
+                    : 'AskUserQuestion is unavailable in headless mode. Ask the user directly in plain text.',
+                },
+              },
+            })
+            break
+          }
+          if (requestId !== undefined) this.pendingPermissions.add(requestId)
           this.emit({
             type: 'permission', id: requestId, cwd: this.cwd,
             reply: (optionId) => {
@@ -558,6 +592,10 @@ class ClaudeSession {
             options: [{ optionId: 'allow', kind: 'allow_once', name: 'Allow' }, { optionId: 'deny', kind: 'reject_once', name: 'Deny' }],
           })
         }
+        break
+      }
+      case 'rate_limit_event': {
+        this.engine.onQuotaUpdate?.(this.engine.route, event.rate_limit_info ?? event)
         break
       }
       case 'result':
