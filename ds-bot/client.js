@@ -66269,7 +66269,8 @@ var SCOPE_ITEMS = [
   { id: "event:ingest", label: "event:ingest", highRisk: false },
   { id: "memory:write", label: "memory:write", highRisk: false },
   { id: "approval", label: "approval", highRisk: true },
-  { id: "team:manage", label: "team:manage", highRisk: true }
+  { id: "team:manage", label: "team:manage", highRisk: true },
+  { id: "instructions:read", label: "instructions:read", highRisk: true }
 ];
 function isLoopback(host) {
   const clean = String(host ?? "").trim().toLowerCase();
@@ -66382,7 +66383,7 @@ function ApiPage({ roster, actions, Section: Section2, Row: Row4 }) {
   const toggleItem = (list, setter, id) => {
     setter(list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
   };
-  const hasHighRisk = scopes.includes("approval") || scopes.includes("team:manage");
+  const hasHighRisk = SCOPE_ITEMS.some((item) => item.highRisk && scopes.includes(item.id));
   const submitToken = async () => {
     if (busy || readOnly) return;
     const payload = {
