@@ -19,7 +19,8 @@ import { isLocalAgentRoute } from './local-agents/engines.js'
 const LEDGER_VERSION = 5
 const PAGE_MESSAGES = 400
 const PAGE_TIMEOUT_MS = 20_000
-const SCAN_TIMEOUT_MS = 180_000
+// Kept short: DSH loads each Session a scan reads into the host's memory.
+const SCAN_TIMEOUT_MS = 120_000
 const SCAN_PARALLEL = 4
 // A view waits this long for a scan, then answers with what it has.
 const VIEW_WAIT_MS = 6_000
@@ -469,7 +470,13 @@ export function install(rt) {
     const from = mark?.through ?? -1
     if (!Number.isSafeInteger(through) || through <= from) {
       // Nothing new to read: a warm Session's seal is cleared, and a cold one is sealed again at its watermark.
-      if (mark !== undefined && (seal !== undefined || mark.sealed)) book.commit(sessionId, { rows: [], reset: false, mark: { ...mark, ...sealFields(seal) } })
+      if (mark !== undefined) {
+        if (seal !== undefined || mark.sealed) book.commit(sessionId, { rows: [], reset: false, mark: { ...mark, ...sealFields(seal) } })
+      } else if (Number.isSafeInteger(through)) {
+        // An empty Session has no events, so without a mark of its own every scan visits it
+        // again; a cold or ended one seals here and is skipped until its listing moves.
+        book.commit(sessionId, { rows: [], reset: false, mark: { through: from, fold: { provider: '', model: '', retry: null }, ...sealFields(seal) } })
+      }
       return
     }
     const events = []

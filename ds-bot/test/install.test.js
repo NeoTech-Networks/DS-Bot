@@ -194,6 +194,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'effect ds-bot: usage ledger',
     'on llm/stream',
     'on session/event',
+    'effect ds-bot: memory gauge',
     'effect ds-bot: update check',
     'effect ds-bot: dsh update install',
     'on session-telemetry/record',
