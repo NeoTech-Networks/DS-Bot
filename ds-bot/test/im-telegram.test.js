@@ -1220,3 +1220,121 @@ test('an unaddressed group photo whose download keeps failing does not hold back
   assert.deepEqual(group.images, [])
   assert.equal(api.calls.some(call => call.method === 'getFile'), false)
 })
+
+// [2026-12-10 local] A long show_view answer now goes to Telegram whole, in several
+// messages; a retry of that send must not post the messages that already landed again.
+const EMOJI = ['\u{1F4AC}', '\u2705', '\u{1F4C8}', '\u{1F517}', '\u26A0\uFE0F', '\u{1F9ED}']
+const PARAGRAPHS = Array.from({ length: 36 }, (_, i) =>
+  `${EMOJI[i % EMOJI.length]} **Item ${i + 1}:** the backlink report for this client site lists one more finding here. [source ${i + 1}](https://example.com/p${i + 1}?a=1&b=2)`,
+)
+const LONG_ANSWER = PARAGRAPHS.join('\n\n')
+// A view's text part holds at most 2,000 characters, so a long answer is several parts.
+const LONG_VIEW = { title: '', view: { type: 'stack', children: [0, 9, 18, 27].map(at => ({ type: 'text', text: PARAGRAPHS.slice(at, at + 9).join('\n\n') })) } }
+const sentTexts = api => api.calls.filter(call => call.method === 'sendMessage').map(call => call.params.text)
+const itemOrder = texts => texts.flatMap(text => Array.from(text.matchAll(/Item (\d+):/g), m => Number(m[1])))
+const ALL_ITEMS = Array.from({ length: 36 }, (_, i) => i + 1)
+
+test('a long show_view answer reaches Telegram whole, in order, with emoji, bold and links', async (t) => {
+  const { viewImText } = await import('../src/host/im/view-text.js')
+  const { checkShownView } = await import('deep-view/core')
+  assert.equal(checkShownView(LONG_VIEW.title, LONG_VIEW.view).error, undefined, 'the view is one show_view accepts')
+  const text = viewImText(LONG_VIEW)
+  assert.equal(text, LONG_ANSWER, 'the view text is the whole answer, not the 40-character summary')
+  const api = await fakeApi()
+  const handle = telegram.connect({ token: 'TOKEN' }, env(api.api), { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  t.after(async () => { handle.stop(); await api.close() })
+  await handle.send({ key: '5' }, { text })
+  const texts = sentTexts(api)
+  assert.ok(texts.length >= 2, `split into ${texts.length} messages`)
+  for (const sent of texts) assert.ok(Array.from(sent).length <= 4096)
+  assert.deepEqual(itemOrder(texts), ALL_ITEMS, 'every paragraph once, in order')
+  const joined = texts.join('\n')
+  for (const emoji of EMOJI) assert.equal(joined.split(emoji).length - 1, 6, emoji)
+  assert.equal(joined.split('<b>Item ').length - 1, 36, 'bold survives the split')
+  assert.equal(joined.split('<a href="https://example.com/p').length - 1, 36, 'links survive the split')
+  assert.ok(!joined.includes('[View card]'))
+})
+
+test('a retried send resumes at the chunk that failed and never repeats a delivered one', async (t) => {
+  const api = await fakeApi()
+  let posts = 0
+  let failSecond = true
+  api.replies.sendMessage = () => {
+    posts += 1
+    if (posts === 2 && failSecond) { failSecond = false; return { error: 500, description: 'Internal Server Error' } }
+    return { result: { message_id: 100 + posts } }
+  }
+  const handle = telegram.connect({ token: 'TOKEN' }, env(api.api), { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  t.after(async () => { handle.stop(); await api.close() })
+  const message = { text: LONG_ANSWER, buttons: [{ data: 'v:1:ok', label: 'OK' }] }
+  const error = await handle.send({ key: '5' }, message).then(() => undefined, e => e)
+  assert.ok(error, 'the failed chunk fails the send')
+  assert.notEqual(error.permanent, true, 'a 5xx stays retryable')
+  assert.equal(sentTexts(api).length, 2)
+  // The core retries with the same message object.
+  const sent = await handle.send({ key: '5' }, message)
+  const texts = sentTexts(api)
+  assert.equal(itemOrder([texts[2]])[0], itemOrder([texts[1]])[0], 'the retry starts at the chunk that failed')
+  assert.deepEqual(itemOrder([texts[0], ...texts.slice(2)]), ALL_ITEMS, 'each paragraph delivered once, in order')
+  assert.equal(texts.filter(text => text === texts[0]).length, 1, 'the delivered first chunk is not posted again')
+  assert.equal(sent.messageId, 100 + posts, 'the answer carries the last message id')
+  const sends = api.calls.filter(call => call.method === 'sendMessage')
+  assert.deepEqual(sends.at(-1).params.reply_markup, { inline_keyboard: [[{ text: 'OK', callback_data: 'v:1:ok' }]] })
+  assert.equal(sends.slice(0, -2).filter(call => call.params.reply_markup !== undefined).length, 0, 'buttons only on the last chunk')
+  // Delivered in full: a later send of the same object starts over.
+  const done = sentTexts(api).length
+  await handle.send({ key: '5' }, message)
+  assert.equal(itemOrder(sentTexts(api).slice(done))[0], 1)
+})
+
+test('a new message, or changed text on the same object, is sent from the start', async (t) => {
+  const api = await fakeApi()
+  let posts = 0
+  api.replies.sendMessage = () => (++posts === 2 ? { error: 502, description: 'Bad Gateway' } : { result: { message_id: posts } })
+  const handle = telegram.connect({ token: 'TOKEN' }, env(api.api), { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  t.after(async () => { handle.stop(); await api.close() })
+  const message = { text: LONG_ANSWER }
+  await handle.send({ key: '5' }, message).catch(() => {})
+  const before = sentTexts(api).length
+  await handle.send({ key: '5' }, { text: LONG_ANSWER })
+  assert.equal(itemOrder(sentTexts(api).slice(before))[0], 1, 'another object is a different message')
+  const again = sentTexts(api).length
+  message.text = `${LONG_ANSWER}\n\nOne more line.`
+  await handle.send({ key: '5' }, message)
+  assert.equal(itemOrder(sentTexts(api).slice(again))[0], 1, 'new text on the same object is not a resume')
+})
+
+test('a permanent failure is marked permanent, tried once, and Try again resumes without repeating', async (t) => {
+  const api = await fakeApi()
+  let posts = 0
+  let refuse = true
+  api.replies.sendMessage = () => {
+    posts += 1
+    if (posts === 2 && refuse) { refuse = false; return { error: 403, description: 'Forbidden: bot was blocked by the user' } }
+    return { result: { message_id: posts } }
+  }
+  const handle = telegram.connect({ token: 'TOKEN' }, env(api.api), { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  t.after(async () => { handle.stop(); await api.close() })
+  const message = { text: LONG_ANSWER }
+  const error = await handle.send({ key: '5' }, message).then(() => undefined, e => e)
+  assert.equal(error?.permanent, true)
+  assert.equal(sentTexts(api).length, 2, 'the refused chunk is not retried by the adapter')
+  await handle.send({ key: '5' }, message)
+  const texts = sentTexts(api)
+  assert.deepEqual(itemOrder([texts[0], ...texts.slice(2)]), ALL_ITEMS)
+  assert.equal(texts.filter(text => text === texts[0]).length, 1)
+})
+
+test('an interactive card keeps its buttons byte for byte', async (t) => {
+  const api = await fakeApi()
+  const handle = telegram.connect({ token: 'TOKEN' }, env(api.api), { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  t.after(async () => { handle.stop(); await api.close() })
+  const buttons = [{ data: 'q:7:0', label: 'Approve plan (Recommended)' }, { data: 'q:7:1', label: 'Hold' }]
+  await handle.send({ key: '5' }, { text: '**Card:** take the plan?', buttons })
+  const [only] = api.calls.filter(call => call.method === 'sendMessage')
+  assert.equal(JSON.stringify(only.params.reply_markup), JSON.stringify({ inline_keyboard: [
+    [{ text: 'Approve plan (Recommended)', callback_data: 'q:7:0' }],
+    [{ text: 'Hold', callback_data: 'q:7:1' }],
+  ] }))
+  assert.equal(only.params.text, '<b>Card:</b> take the plan?')
+})

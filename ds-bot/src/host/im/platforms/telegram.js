@@ -46,6 +46,11 @@ const where = (chat) => {
 const threadGone = error => /thread not found|TOPIC_DELETED|TOPIC_CLOSED/i.test(String(error?.message ?? ''))
 const GONE_NOTE = '[Sent here because its Telegram topic is closed or gone.]'
 
+// The core retries a failed send with the same message object, so the chunks that
+// already reached the chat are kept here and a retry resumes at the first chunk that
+// did not, instead of posting the earlier ones a second time.
+const delivered = new WeakMap()
+
 export default {
   id: 'telegram',
 
@@ -366,10 +371,14 @@ export default {
     }
     void poll()
 
-    const send = async (chat, { text, buttons, forceReply }) => {
+    const send = async (chat, message) => {
+      const { text, buttons, forceReply } = message
+      const rawText = String(text ?? '')
       const chunks = chunkTelegram(text, TEXT_LIMIT)
-      let messageId
-      let to = where(chat)
+      const done = delivered.get(message)?.text === rawText ? delivered.get(message) : undefined
+      let count = done?.count ?? 0
+      let messageId = done?.messageId
+      let to = done?.to ?? where(chat)
       // A closed or deleted topic: the rest of this message goes once to the chat itself.
       const post = async (params) => {
         try {
@@ -381,6 +390,7 @@ export default {
         }
       }
       for (const [index, chunk] of chunks.entries()) {
+        if (index < count) continue
         const last = index === chunks.length - 1
         // An inline keyboard and a reply prompt cannot share one message.
         const markup = last && buttons?.length > 0
@@ -399,7 +409,10 @@ export default {
         }
         const sent = await sendOne(chunk.html)
         messageId = sent?.message_id ?? messageId
+        count += 1
+        delivered.set(message, { text: rawText, count, messageId, to })
       }
+      delivered.delete(message)
       return { messageId }
     }
 
