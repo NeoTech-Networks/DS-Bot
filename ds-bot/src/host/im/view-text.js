@@ -3,7 +3,7 @@
 // answer a Bot put in a view reached Telegram cut mid-sentence. This writes every
 // display component in full, with formulas worked out from the inputs as the Bot
 // set them, and one blank line between components.
-import { asText, checkShownView, inputDefault, resolve, viewScope } from 'deep-view/core'
+import { asText, checkShownView, inputDefault, resolve, viewScope } from '../../deep-view/core.js'
 
 export const APP_PANEL = '(An interactive panel: open this card in the app to see it.)'
 
