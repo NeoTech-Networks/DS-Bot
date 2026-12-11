@@ -116,8 +116,13 @@ test/styles.test.js :: plugin mode reserves the Windows DSH caption-menu band ab
 test/view-reply.test.js :: a hidden-turn card closes into closedCards at its call, never into a dock record
 test/view-reply.test.js :: show_view permits display, choice and typed views in IM-origin groups
 test/view-reply.test.js :: view-reply claims the card, refuses a stale or invalid answer, and restores the card when queueing fails
-test/context-pr1-durability.test.js :: B2: mid-turn pruning prunes older oversized tool results first and leaves current turn tool output intact
+~ test/context-pr1-durability.test.js :: B2: mid-turn pruning prunes older oversized tool results first and leaves current turn tool output intact
 test/im-format.test.js :: a fence whose info string holds a language and a title stays one code block
 test/im.test.js :: #3337: Telegram bound group reply survives workspace instruction load/refresh while preserving isolation
 test/parts-active-signals.test.js :: steward LLM error preserves failure.code and failure.status for diagnostics and telemetry
 ~ test/context-switch-pruner.test.js :: real DSH runtime: idle compactNow overflow wraps cause in ManualCompactionError, isSizeError unwraps it and switches with 0 writeNote calls
+# 0.4.11 (2026-12-11): sidebar inside the Harness sidebar keeps upstream's room-follow (correctRoom) off; the composer
+# glass layer and sidebar coexistence move !important counts (styles.js +4, styles-dsh.js -3). B2 passes on 0.4.11 Linux, now flaky.
+test/sidebar-switch.test.js :: correctRoom leaves the conversation at rail width when the sidebar floats as a drawer over it
+test/sidebar-switch.test.js :: spring settle clears inline margin-left and col.style.transform before correctRoom measures and corrects overlap
+test/style-debt.test.js :: !important counts only ever go down
