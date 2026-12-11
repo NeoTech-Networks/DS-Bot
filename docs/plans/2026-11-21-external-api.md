@@ -27,7 +27,7 @@ DS Bot 的 Bot 团队具备长期记忆、独立工作区、独立浏览器、�
 - **仅接受请求头**：只接受 `Authorization: Bearer <token>`，URL query 携带 `token` / `api_key` / `access_token` 一律返回 `401`。
 - **防跨站与 DNS Rebinding**：拒绝带 `Origin` 头的浏览器跨站请求，绑定回环地址时拒绝非回环 `Host` 头（返回 `403`）。
 - **能力域 × 目标范围**：
-  - Scopes：`read`、`message`、`event:ingest`、`memory:write`、`approval`（需二次确认）、`team:manage`（需二次确认）。
+  - Scopes：`read`、`message`、`event:ingest`、`memory:write`、`approval`（需二次确认）、`team:manage`（需二次确认）、`instructions:read`（需二次确认；只开放 `GET /v1/instructions`，返回已授权 Bot 的 id、名称和指令，不含 `read` 的任何权限）。
   - 目标范围：`selected`（默认，显式勾选 Bot 与群）或 `all_public`（所有非隐私 Bot 与群）。
   - **隐私 Bot 硬规则**：`all_public` 永远不包含隐私 Bot；未获显式确认授权的隐私 Bot 在所有列表不可见且按 ID 访问返回 `404`；普通 Bot 切为隐私后，未显式勾选它的已有 Token 立即失效。
 - **永不暴露的禁区**：不开放读写 Secrets 明文或模型 API Key、删除 Bot、修改隐私开关、修改全局电脑操控开关、通过 API 或手机/远程端创建或修改 Token 自身。
@@ -43,7 +43,7 @@ DS Bot 的 Bot 团队具备长期记忆、独立工作区、独立浏览器、�
 - **消费方式**：异步立即返回 `202`、同步 `wait` 等待、或 `stream: true` / `Accept: text/event-stream` 直连 SSE；`GET /v1/runs/{runId}/events` 与 `GET /v1/events/stream` 支持 `Last-Event-ID` 断点续传。
 - **幂等与重启恢复**：支持 `Idempotency-Key`（由 `works.api_idempotency_key` 唯一索引保障，同 key 同内容重放原 `Run`，不同内容返 `409`）；宿主重启后未结束的旧 `Run` 统一收口为 `stopped`（`api/host-restarted`）且仍可查询。历史遗留的 `api-runs.json` 在宿主首次打开可写总账时一次性幂等迁入并归档为 `api-runs.json.migrated`。
 - **多协议同核复用**：
-  - REST + SSE：`/v1/health`、`/v1/capabilities`、`/v1/bots*`、`/v1/groups*`、`/v1/runs*`、`/v1/uploads`、`/v1/files/{fileRef}`、`/v1/*/memory*`、`/v1/events/stream`、`/v1/events`（外部不可信事件入月度账本，带 `trust: 'external_untrusted'`、`(source, eventId)` 去重与 `dryRun`）。
+  - REST + SSE：`/v1/health`、`/v1/capabilities`、`/v1/instructions`、`/v1/bots*`、`/v1/groups*`、`/v1/runs*`、`/v1/uploads`、`/v1/files/{fileRef}`、`/v1/*/memory*`、`/v1/events/stream`、`/v1/events`（外部不可信事件入月度账本，带 `trust: 'external_untrusted'`、`(source, eventId)` 去重与 `dryRun`）。
   - MCP Streamable HTTP（`/mcp`）：按 Token Scope 动态裁剪工具与只读资源。
   - 薄层本地 CLI（`ds-bot`）：`ds-bot mcp`（stdio 桥）、`ds-bot send`、`ds-bot bots`、`ds-bot groups`、`ds-bot run`、`ds-bot event`、`ds-bot health`（保留 `ds-bot doctor`）。
   - 可单独开关的 OpenAI 兼容层：`/compat/openai/v1/models`、`POST /compat/openai/v1/chat/completions`（流式与非流式，响应头带 `X-DSBot-Run-Id`、`X-DSBot-Status`）。

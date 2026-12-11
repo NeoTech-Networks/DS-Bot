@@ -24,6 +24,7 @@ const SCOPE_ITEMS = [
   { id: 'memory:write', label: 'memory:write', highRisk: false },
   { id: 'approval', label: 'approval', highRisk: true },
   { id: 'team:manage', label: 'team:manage', highRisk: true },
+  { id: 'instructions:read', label: 'instructions:read', highRisk: true },
 ]
 
 function isLoopback(host) {
@@ -153,7 +154,7 @@ export function ApiPage({ roster, actions, Section, Row }) {
     setter(list.includes(id) ? list.filter(x => x !== id) : [...list, id])
   }
 
-  const hasHighRisk = scopes.includes('approval') || scopes.includes('team:manage')
+  const hasHighRisk = SCOPE_ITEMS.some(item => item.highRisk && scopes.includes(item.id))
 
   const submitToken = async () => {
     if (busy || readOnly) return

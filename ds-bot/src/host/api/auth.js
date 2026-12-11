@@ -11,9 +11,11 @@ import { writeFileFlushed, writeFileFlushedSync } from '../files.js'
 export const DEFAULT_HOST = '127.0.0.1'
 export const DEFAULT_PORT = 17830
 export const TOKEN_PREFIX = 'dsb_live_'
-export const ALL_SCOPES = ['read', 'message', 'event:ingest', 'memory:write', 'approval', 'team:manage']
+export const ALL_SCOPES = ['read', 'message', 'event:ingest', 'memory:write', 'approval', 'team:manage', 'instructions:read']
 export const DEFAULT_SCOPES = ['read', 'message']
-export const HIGH_RISK_SCOPES = new Set(['approval', 'team:manage'])
+// instructions:read changes nothing, but it reveals every authorized Bot's full instructions, so it is confirmed like the others.
+export const HIGH_RISK_SCOPES = new Set(['approval', 'team:manage', 'instructions:read'])
+const HIGH_RISK_REFUSAL = 'High-risk scopes (approval, team:manage, instructions:read) require explicit confirmation'
 
 const CONFIG_FILE = 'api-config.json'
 const TOKENS_FILE = 'api-tokens.json'
@@ -669,7 +671,7 @@ export function createApiAuth(rt) {
     const scopes = normalizeTokenScopes(input.scopes ?? DEFAULT_SCOPES)
     if (scopes.length === 0) throw invalid('Select at least one scope')
     if (scopes.some(scope => HIGH_RISK_SCOPES.has(scope)) && input.confirmHighRisk !== true) {
-      throw invalid('High-risk scopes (approval, team:manage) require explicit confirmation')
+      throw invalid(HIGH_RISK_REFUSAL)
     }
     const targets = validateTargets(rt, {
       targetScope: input.targetScope,
@@ -738,7 +740,7 @@ export function createApiAuth(rt) {
       if (scopes.length === 0) throw invalid('Select at least one scope')
       const addedHighRisk = scopes.some(scope => HIGH_RISK_SCOPES.has(scope) && !(entry.scopes ?? []).includes(scope))
       if (addedHighRisk && patch.confirmHighRisk !== true) {
-        throw invalid('High-risk scopes (approval, team:manage) require explicit confirmation')
+        throw invalid(HIGH_RISK_REFUSAL)
       }
       entry.scopes = scopes
     }

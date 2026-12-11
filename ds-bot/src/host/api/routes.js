@@ -937,6 +937,16 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
       return { bots }
     },
 
+    // Only id, name and configured instructions of the Bots this token may reach; it needs no `read`
+    // and opens nothing else (no history, files, runs, events, tasks, folders or pending actions).
+    listInstructions(principal) {
+      requireScope(principal, 'instructions:read')
+      const bots = Object.values(state.bots)
+        .filter(bot => principal.canAccessBot(bot.id))
+        .map(bot => ({ id: bot.id, name: bot.name, instructions: bot.instructions ?? '' }))
+      return { bots }
+    },
+
     getBot(principal, botId) {
       requireScope(principal, 'read')
       const bot = findAuthorizedBot(principal, botId)
@@ -1913,6 +1923,12 @@ export function createApiRoutes(rt, { auth, runs, sseClients }) {
     }
     if (method === 'GET' && resource === 'capabilities' && segments.length === 2) {
       sendJson(res, 200, service.capabilities(principal))
+      return true
+    }
+    if (method === 'GET' && resource === 'instructions' && segments.length === 2) {
+      const data = service.listInstructions(principal)
+      audit.targetKind = 'team'
+      sendJson(res, 200, data)
       return true
     }
 
