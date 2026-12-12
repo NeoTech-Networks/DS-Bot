@@ -3175,6 +3175,12 @@ const STALE_RUNNING_WORK_MS = 10 * 60_000
                 return true
               } catch (error) {
                 if (disposed || isWriteLeaseLossError(error)) return false
+                // [2026-12-12 local] SQLITE_BUSY (5) is temporary: leave the work queued for the
+                // scheduler retry. Rethrown, it is an unhandled rejection that stops the Harness.
+                if ((error?.errcode & 0xff) === 5) {
+                  rt.warn?.('ds-bot: job database busy, dispatch will retry: %s', error.message)
+                  return false
+                }
                 throw error
               }
             }
