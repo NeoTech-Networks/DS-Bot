@@ -466,7 +466,9 @@ export function openCoordinationDb({
     ? 'DELETE'
     : journalMode === 'WAL'
       ? 'WAL'
-      : (IS_WINDOWS ? 'DELETE' : 'WAL')
+      // [2026-12-12 local] WAL on Windows too: in DELETE mode any reader holding the file
+      // past busy_timeout made COMMIT fail with "database is locked" and took the app down.
+      : 'WAL'
   if (writeFence !== undefined && typeof writeFence !== 'function') {
     throw new CoordinationError('coordination/invalid_argument', 'openCoordinationDb writeFence must be a function')
   }
