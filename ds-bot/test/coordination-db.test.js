@@ -52,7 +52,7 @@ test('schema initialization, WAL mode, foreground uniqueness, and logical addres
 
   const raw = new DatabaseSync(path)
   t.after(() => raw.close())
-  assert.equal(raw.prepare('PRAGMA journal_mode').get().journal_mode, process.platform === 'win32' ? 'delete' : 'wal')
+  assert.equal(raw.prepare('PRAGMA journal_mode').get().journal_mode, 'wal')
 
   const fg1 = db.ensureForegroundWork({ botId: 'botA', sessionId: 'sess-1' })
   assert.equal(fg1.created, true)
