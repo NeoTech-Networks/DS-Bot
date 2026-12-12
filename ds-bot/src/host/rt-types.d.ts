@@ -176,6 +176,8 @@ export interface HostRuntime {
   browserFrame: any
   /** @owner src/host/browser.js */
   browserOpen: any
+  /** @owner src/host/browser.js */
+  browserOpenUrl: any
   /** @owner src/host/btw.js */
   btwCachedParts: any
   /** @owner src/host/btw.js */
@@ -220,6 +222,8 @@ export interface HostRuntime {
   canMoveForeground: any
   /** @owner src/host/schedules.js */
   canScheduleInGroup: any
+  /** @owner src/host/schedules.js */
+  canScriptSchedule: any
   /** @owner src/host/models.js */
   canStopEffortReplay: any
   /** @owner src/host/turns.js */
@@ -350,6 +354,10 @@ export interface HostRuntime {
   cloudAuthToken: any
   /** @owner src/host/cloud-auth.js */
   cloudAuthView: any
+  /** @owner src/host/bot-code-mode.js */
+  codeModeDeltaFor: any
+  /** @owner src/host/bot-code-mode.js */
+  codeModeFor: any
   /** @owner src/host/computer/index.js */
   computerEndpoint: any
   /** @owner src/host/computer/index.js */
@@ -452,6 +460,8 @@ export interface HostRuntime {
   discardGroupSchedule: any
   /** @owner src/host/providers.js */
   discoverModels: any
+  /** @owner src/host/turns.js */
+  dismissBlocked: any
   /** @owner src/host/dsh-adapter.js */
   dispatchNote: any
   /** @owner src/host/parts.js */
@@ -544,10 +554,14 @@ export interface HostRuntime {
   feedTap: any
   /** @owner src/host/delivery.js */
   fileText: any
+  /** @owner src/host/groups.js */
+  filterGroupLines: any
   /** @owner src/host/bot-tasks.js */
   findAdmittedForSend: any
   /** @owner src/host/store.js */
   findBot: any
+  /** @owner src/host/groups.js */
+  findRoomLedgerRpc: any
   /** @owner src/host/store.js */
   findRooms: any
   /** @owner src/host/groups.js */
@@ -837,6 +851,8 @@ export interface HostRuntime {
   /** @owner src/host/store.js */
   isRetiring: any
   /** @owner src/host/groups.js */
+  isRoomIdentityCancelled: any
+  /** @owner src/host/groups.js */
   isRoomMemberActive: any
   /** @owner src/host/session-pool.js */
   isSessionDisposing: any
@@ -852,6 +868,8 @@ export interface HostRuntime {
   isTeamSession: any
   /** @owner src/host/models.js */
   isUsable: any
+  /** @owner src/host/bot-tasks.js */
+  isUserMessageDurable: any
   /** @owner src/host/jobs.js */
   jobEndpoint: any
   /** @owner src/host/groups.js */
@@ -877,9 +895,17 @@ export interface HostRuntime {
   /** @owner src/host/handoffs.js */
   lateWork: any
   /** @owner src/host/learning.js */
+  learningAvailable: any
+  /** @owner src/host/learning.js */
+  learningChanged: any
+  /** @owner src/host/learning.js */
   learningDue: any
   /** @owner src/host/learning.js */
+  learningEnabled: any
+  /** @owner src/host/learning.js */
   learningEndpoint: any
+  /** @owner src/host/memory.js */
+  learningMemoryLines: any
   /** @owner src/host/learning.js */
   learningRun: any
   /** @owner src/host/learning.js */
@@ -900,6 +926,8 @@ export interface HostRuntime {
   liveRoomActivityJobTurn: any
   /** @owner src/host/btw.js, src/host/side.js, src/host/store.js (legacy overwrite) */
   load: any
+  /** @owner src/host/capabilities.js */
+  loadedPacksOf: any
   /** @owner src/host/secrets.js */
   loadSecrets: any
   /** @owner src/host/local-agents/index.js */
@@ -1014,6 +1042,8 @@ export interface HostRuntime {
   notePendingDelivery: any
   /** @owner src/host/models.js */
   noteProviderStreamDispatch: any
+  /** @owner src/host/bot-tasks.js */
+  noteRoomLedgerRpcDurable: any
   /** @owner src/host/room-reports.js */
   noteRoomRelayQueued: any
   /** @owner src/host/bot-tasks.js */
@@ -1064,6 +1094,8 @@ export interface HostRuntime {
   onLocalFeedReconnected: any
   /** @owner src/host/plugins/index.js */
   onPluginsStoreSync: any
+  /** @owner src/host/roster.js */
+  onRoomDelete: any
   /** @owner src/host/groups.js */
   onRoomLine: any
   /** @owner src/host/store.js */
@@ -1168,6 +1200,8 @@ export interface HostRuntime {
   privateClash: any
   /** @owner src/host/privacy.js */
   privateOwnerOf: any
+  /** @owner src/host/bot-code-mode.js */
+  projectCodeModeHistory: any
   /** @owner src/host/secrets.js */
   projectGroupFile: any
   /** @owner src/host/memory.js */
@@ -1190,6 +1224,8 @@ export interface HostRuntime {
   providerGateSnapshot: any
   /** @owner src/host/providers.js */
   providersView: any
+  /** @owner src/host/groups.js */
+  pruneCommittedRoomInbox: any
   /** @owner src/host/local-agents/index.js */
   pruneLocalAgentSessions: any
   /** @owner src/host/memory.js */
@@ -1270,6 +1306,8 @@ export interface HostRuntime {
   recoverMissingSession: any
   /** @owner src/host/parts.js */
   recoverNewPart: any
+  /** @owner src/host/groups.js */
+  recoverPendingRoomLedgerDispatches: any
   /** @owner src/host/dsh-adapter.js */
   recoverStrandedRunningWork: any
   /** @owner src/host/dsh-adapter.js */
@@ -1323,7 +1361,11 @@ export interface HostRuntime {
   /** @owner src/host/memory.js */
   renewMemory: any
   /** @owner src/host/roster.js */
+  reorderPinned: any
+  /** @owner src/host/roster.js */
   reorderSections: any
+  /** @owner src/host/feed.js */
+  replayFeed: any
   /** @owner src/host/update.js */
   repoStars: any
   /** @owner src/host/approvals.js */
@@ -1408,6 +1450,8 @@ export interface HostRuntime {
   roomHasImOrigin: any
   /** @owner src/host/turns.js */
   roomInbox: any
+  /** @owner src/host/groups.js */
+  roomLedgerGen: any
   /** @owner src/host/mobile.js */
   roomLineAdded: any
   /** @owner src/host/threads.js */
@@ -1438,6 +1482,8 @@ export interface HostRuntime {
   roomsOf: any
   /** @owner src/host/groups.js */
   roomStepText: any
+  /** @owner src/host/groups.js */
+  roomStopGenOf: any
   /** @owner src/host/turns.js */
   roomWaiters: any
   /** @owner src/host/turns.js */
@@ -1474,6 +1520,8 @@ export interface HostRuntime {
   scopeCodeMode: any
   /** @owner src/host/tools.js */
   scopedToolsOf: any
+  /** @owner src/host/schedules.js */
+  scriptSchedules: any
   /** @owner src/host/groups.js */
   scrubGroupVaultPosts: any
   /** @owner src/host/groups.js */
@@ -1716,6 +1764,8 @@ export interface HostRuntime {
   terminalDispose: any
   /** @owner src/host/workspace-panel.js */
   terminalEndpoint: any
+  /** @owner src/host/providers.js */
+  testProvider: any
   /** @owner src/host/thinking.js */
   thinkingOf: any
   /** @owner src/host/memory.js */
@@ -1758,6 +1808,8 @@ export interface HostRuntime {
   updateView: any
   /** @owner src/host/handoffs.js */
   upstreamOf: any
+  /** @owner src/host/usage.js */
+  usageDayRows: any
   /** @owner src/host/usage.js */
   usageView: any
   /** @owner src/host/capabilities.js */
@@ -1830,6 +1882,12 @@ export interface HostRuntime {
   workView: any
   /** @owner src/host/store.js */
   writeSegmentNote: any
+  /** @owner src/host/xai-plan.js */
+  xaiPlanEndpoint: any
+  /** @owner src/host/xai-plan.js */
+  xaiPlanInternals: any
+  /** @owner src/host/xai-plan.js */
+  xaiPlanStatus: any
   /** @owner src/host/groups.js */
   yieldRoomTurn: any
   /** @owner src/host/dsh-adapter.js */
@@ -1884,6 +1942,8 @@ export interface HostRuntime {
   schedulerRetryInitialMs?: any
   /** @externalHook test timing override in dsh-adapter.js */
   schedulerRetryMaxMs?: any
+  /** @externalHook test timing override in channel.js */
+  sendConfirmWaitMs?: any
   /** @externalHook test shell detection override in workspace-panel.js */
   shellDetectOptions?: any
   /** @externalHook [local] test stale-work age override in dsh-adapter.js */
