@@ -1,5 +1,5 @@
 // Telegram Bot API adapter: getUpdates long polling in, sendMessage out. Parts of the
-// protocol mapping follow dsh-im (MIT, © 2026 xmanrui — see NOTICE).
+// protocol mapping follow dsh-im (MIT, © 2026 xmanrui, see NOTICE).
 import { chunkTelegram, hasVisibleTelegramText, telegramGraphemes, telegramGraphemeEnds, telegramHtmlText, telegramPrefixEnd, toPlain, unescapeTelegramHtml } from '../format.js'
 import { discardBody, FILE_LIMIT, IMAGE_LIMIT, readCappedBytes } from './media.js'
 import { retryDelay, retryWait } from './retry.js'
@@ -21,6 +21,31 @@ const nameOf = (from) => {
   return from?.username ? `@${from.username}` : (name || String(from?.id ?? ''))
 }
 
+// [2026-12-03 local] A topic (Threaded Mode in a private chat, or a forum group) is its
+// own chat, keyed "<chat id>#<thread id>". Only `is_topic_message` marks one: a plain
+// reply thread in an ordinary group also carries message_thread_id and keeps the chat key.
+const topicOf = (message) => {
+  if (message?.is_topic_message !== true || typeof message.message_thread_id !== 'number') return undefined
+  const name = message.forum_topic_created?.name ?? message.reply_to_message?.forum_topic_created?.name
+  return { id: message.message_thread_id, name: typeof name === 'string' && name !== '' ? name : `topic ${message.message_thread_id}` }
+}
+const chatOf = (message, from) => {
+  const chat = (message?.chat !== null && typeof message?.chat === 'object') ? message.chat : {}
+  const kind = chat.type === 'private' ? 'direct' : 'group'
+  const title = chat.title ?? nameOf(from)
+  const topic = topicOf(message)
+  if (topic === undefined) return { key: String(chat.id), kind, title }
+  return { key: `${chat.id}#${topic.id}`, kind, title: `${title} / ${topic.name}`, parent: String(chat.id), thread: topic }
+}
+// The Bot API wants the chat and the topic apart.
+const where = (chat) => {
+  const key = String(chat.key)
+  const at = key.indexOf('#')
+  return at === -1 ? { chat_id: key } : { chat_id: key.slice(0, at), message_thread_id: Number(key.slice(at + 1)) }
+}
+const threadGone = error => /thread not found|TOPIC_DELETED|TOPIC_CLOSED/i.test(String(error?.message ?? ''))
+const GONE_NOTE = '[Sent here because its Telegram topic is closed or gone.]'
+
 export default {
   id: 'telegram',
 
@@ -39,7 +64,7 @@ export default {
     const base = `${api}/bot${token}`
     const fileBase = `${api}/file/bot${token}`
     let stopped = false
-    // Every call in flight keeps its own controller, so stop() ends them all —
+    // Every call in flight keeps its own controller, so stop() ends them all:
     // a long poll must not outlive the adapter by ~65 s and collide with the
     // restarted one (Telegram answers 409).
     const inFlight = new Set()
@@ -191,15 +216,18 @@ export default {
           return
         }
         const message = update.message
-        const chat = (message.chat !== null && typeof message.chat === 'object') ? message.chat : {}
-        const kind = chat.type === 'private' ? 'direct' : 'group'
         const from = (message.from !== null && typeof message.from === 'object') ? message.from : {}
+        const chat = chatOf(message, from)
+        const kind = chat.kind
         const raw = String(message.text ?? message.caption ?? '')
+        // In a topic, reply_to_message is the topic's opening message unless the user
+        // quoted something; a topic the bot opened must not count as addressing it.
+        const repliedTo = message.reply_to_message?.forum_topic_created === undefined ? message.reply_to_message : undefined
         const entities = Array.isArray(message.entities) ? message.entities : []
         const mentioned = kind === 'group' && (
           (selfName !== '' && raw.includes(selfName))
           || entities.some(entity => entity?.type === 'mention' && raw.slice(entity.offset, entity.offset + entity.length) === selfName)
-          || message.reply_to_message?.from?.is_bot === true && selfName !== '' && message.reply_to_message?.from?.username === selfName.slice(1)
+          || repliedTo?.from?.is_bot === true && selfName !== '' && repliedTo?.from?.username === selfName.slice(1)
           || /^\/\w+@/.test(raw) && raw.toLowerCase().includes(selfName.toLowerCase())
         )
         // The host drops a group message that does not address the Bot, so its
@@ -210,7 +238,7 @@ export default {
           : await fileBlocks(message)
         const body = kind === 'group' ? strip(raw) : raw
         await handlers.onMessage({
-          chat: { key: String(chat.id), kind, title: chat.title ?? nameOf(from) },
+          chat,
           sender: { id: String(from.id ?? ''), name: nameOf(from) },
           text: [body, ...notes].filter(Boolean).join('\n'),
           images,
@@ -227,7 +255,6 @@ export default {
         }
         const query = update.callback_query
         const message = (query.message !== null && typeof query.message === 'object') ? query.message : {}
-        const chat = (message.chat !== null && typeof message.chat === 'object') ? message.chat : {}
         const from = (query.from !== null && typeof query.from === 'object') ? query.from : {}
         await call('answerCallbackQuery', { callback_query_id: query.id }).catch(() => {})
         // Answering the callback was another network round trip: the adapter may
@@ -235,7 +262,7 @@ export default {
         // must not look like a failure (which would wedge this update's retry).
         if (stopped) throw stoppedError()
         await handlers.onAction({
-          chat: { key: String(chat.id), kind: chat.type === 'private' ? 'direct' : 'group', title: chat.title ?? nameOf(from) },
+          chat: chatOf(message, from),
           sender: { id: String(from.id ?? ''), name: nameOf(from) },
           data: String(query.data ?? ''),
           messageId: message.message_id,
@@ -339,20 +366,33 @@ export default {
     }
     void poll()
 
-    const send = async (chat, { text, buttons }) => {
+    const send = async (chat, { text, buttons, forceReply }) => {
       const chunks = chunkTelegram(text, TEXT_LIMIT)
       let messageId
+      let to = where(chat)
+      // A closed or deleted topic: the rest of this message goes once to the chat itself.
+      const post = async (params) => {
+        try {
+          return await call('sendMessage', { ...to, ...params })
+        } catch (error) {
+          if (to.message_thread_id === undefined || !threadGone(error)) throw error
+          to = { chat_id: to.chat_id }
+          return await call('sendMessage', { ...to, ...params, text: `${GONE_NOTE}\n${params.text}` })
+        }
+      }
       for (const [index, chunk] of chunks.entries()) {
-        const markup = index === chunks.length - 1 && buttons?.length > 0
+        const last = index === chunks.length - 1
+        // An inline keyboard and a reply prompt cannot share one message.
+        const markup = last && buttons?.length > 0
           ? { reply_markup: { inline_keyboard: buttons.map(button => [{ text: button.label, callback_data: button.data }]) } }
-          : {}
+          : last && forceReply === true ? { reply_markup: { force_reply: true } } : {}
         const sendOne = async (body) => {
           try {
-            return await call('sendMessage', { chat_id: chat.key, text: body, parse_mode: 'HTML', ...markup })
+            return await post({ text: body, parse_mode: 'HTML', ...markup })
           } catch (error) {
             // Telegram rejects entities it cannot parse; the same text goes plain.
             if (body !== chunk.text && /can't parse entities|parse entities/i.test(String(error?.message ?? ''))) {
-              return await call('sendMessage', { chat_id: chat.key, text: chunk.text, ...markup })
+              return await post({ text: chunk.text, ...markup })
             }
             throw error
           }
@@ -366,9 +406,20 @@ export default {
     const sendImage = async (chat, image) => {
       const bytes = Buffer.isBuffer(image?.data) ? image.data : Buffer.from(image?.data ?? [])
       if (bytes.byteLength === 0) throw Object.assign(new Error('Empty image'), { permanent: true })
+      let to = where(chat)
       const upload = async (method, field) => {
+        try {
+          return await uploadTo(method, field)
+        } catch (error) {
+          if (to.message_thread_id === undefined || !threadGone(error)) throw error
+          to = { chat_id: to.chat_id }
+          return await uploadTo(method, field)
+        }
+      }
+      const uploadTo = async (method, field) => {
         const form = new FormData()
-        form.append('chat_id', String(chat.key))
+        form.append('chat_id', to.chat_id)
+        if (to.message_thread_id !== undefined) form.append('message_thread_id', String(to.message_thread_id))
         form.append(field, new Blob([bytes], { type: image.mediaType || 'image/png' }), image.name || 'image.png')
         const abort = new AbortController()
         inFlight.add(abort)
@@ -414,18 +465,20 @@ export default {
       sendImage,
       edit: async (chat, messageId, { text, buttons, sentLength }) => {
         const markup = { reply_markup: { inline_keyboard: (buttons ?? []).map(button => [{ text: button.label, callback_data: button.data }]) } }
+        // A message id is unique in its chat, so an edit names the chat alone.
+        const chatId = where(chat).chat_id
         const pair = editedPair(text, sentLength)
         try {
-          await call('editMessageText', { chat_id: chat.key, message_id: messageId, text: pair.html, parse_mode: 'HTML', ...markup })
+          await call('editMessageText', { chat_id: chatId, message_id: messageId, text: pair.html, parse_mode: 'HTML', ...markup })
         } catch (error) {
           if (/can't parse entities|parse entities/i.test(String(error?.message ?? ''))) {
-            await call('editMessageText', { chat_id: chat.key, message_id: messageId, text: pair.text, ...markup })
+            await call('editMessageText', { chat_id: chatId, message_id: messageId, text: pair.text, ...markup })
             return
           }
           throw error
         }
       },
-      typing: chat => call('sendChatAction', { chat_id: chat.key, action: 'typing' }).catch(() => {}),
+      typing: chat => call('sendChatAction', { ...where(chat), action: 'typing' }).catch(() => {}),
       stop: () => {
         stopped = true
         for (const abort of inFlight) abort.abort(stoppedError())

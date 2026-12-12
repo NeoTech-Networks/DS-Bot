@@ -18,6 +18,7 @@ import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { LlmError, createAssistantMessage, createSystemMessage, createUserMessage, isContextWindowExceededError } from '@deepseek-ai/dsh-llm'
 import { openTurnAt } from './btw.js'
+import { ensurePlanOff } from './card-gate.js'
 import { AUTO_SWITCH_RESUME_LIMIT, DISPATCH_ACTIVATION_CANCEL_TIMEOUT_MS, DISPATCH_ACTIVATION_TIMEOUT_MS, HANDOFF_ACK, HISTORY_SCAN_PAGES, HISTORY_TIMEOUT_MS, LOCAL_AGENT_SESSION_LOST_LIMIT, REPLY_KIND, shouldHideSilentText, SOURCE_KIND, VAULT_SHELL_TOOL } from './constants.js'
 import { BLOCKING_CODES, PAUSED_CODES } from './turns.js'
 import { INPUT_CONTENT_BLOCKED, isContentModerationFailure, isContextOverflowMessage, isOutputConfigLimitMessage, isRequestTooLargeMessage, normalizeFailureCode, REQUEST_TOO_LARGE, TOOL_HISTORY_INVALID } from './overload.js'
@@ -542,6 +543,18 @@ export function install(rt) {
   }
   const contextRuntime = rt.contextRuntime ?? ensureContextRuntime(rt)
   const tokensOf = session => measureOf(session)?.totalTokens
+  // [2026-11-10 local] User-role inputs in this part that carry work: the handoff note
+  // and the host's own schedule and handoff notices are not counted.
+  const NOTICE = /^\s*\[(SCHEDULE CHANGE|Handoff part\b)/
+  const realInputs = (session) => {
+    try {
+      return session.deriveMessages().filter(message => message.role === 'user'
+        && message.source?.handoff !== true
+        && !NOTICE.test(textOf(message.content))).length
+    } catch {
+      return Number.POSITIVE_INFINITY
+    }
+  }
   // A part answered by a local agent CLI. The CLI holds the working context: its size
   // and window are what the CLI reports, and the CLI condenses it and writes the note.
   // The DSH Session keeps the whole record for read_own_chat and is never condensed.
@@ -868,7 +881,11 @@ export function install(rt) {
     }
     adoptedEngines.clear()
   }, 'ds-bot: Bot compaction')
-  ctx.on('agent/created', ({ agent }) => { adoptCompaction(agent) })
+  ctx.on('agent/created', ({ agent }) => {
+    adoptCompaction(agent)
+    // A Bot Session resumed after a restart leaves the plan mode DSH pinned on it, once.
+    ensurePlanOff(rt, agent, 'resumed')
+  })
   // Every written answer feeds the per-route prefix-retention evidence that decides
   // when a wakeup counts as cold (see isSessionPrefixWarm).
   ctx.on('session/event', (session, event) => {
@@ -2862,6 +2879,12 @@ export function install(rt) {
     get: sessionId => contextRuntime.partBaseOf(sessionId),
     set: (sessionId, value) => contextRuntime.setPartBase(sessionId, value),
   }
+  // [2026-11-10 local] Parts whose base was set before their first request was
+  // measured. The base is taken at the first pre-step, before the request header
+  // exists, so the tool definitions (hundreds of thousands of tokens with many
+  // MCP servers) were counted as growth after the first turn and the part was
+  // moved on at once, again and again. The first idle check re-bases these.
+  const rebase = new Set()
   // Parts whose note failed below the hard line: failures in a row, and the time
   // before which the check line does not try again.
   const noteFailures = new Map()
@@ -5368,7 +5391,10 @@ export function install(rt) {
   // room before the step (pruning oversized tool outputs first, then condensing in
   // place or moving on to a fresh part), and the backend's own pre-step listener sees
   // the wrapper.
-  ctx.on('agent/pre-step', async (payload, next) => {
+  // [2026-12-04 local] The step-failure recorder runs inside this handler (try below, body left
+  // unindented so upstream changes still merge), so upstream's main pre-step handler stays the last
+  // one registered, as upstream code and tests expect.
+  ctx.on('agent/pre-step', async (payload, next) => { try {
     await rt.load()
     const { agent } = payload
     // A raw user-authored prompt must never be consumed by a background task: the
@@ -5443,6 +5469,7 @@ export function install(rt) {
     if (fresh !== undefined) {
       freshParts.delete(agent.id)
       partBase.set(agent.id, (sizeOf(agent.session) ?? 0) + fresh)
+      rebase.add(agent.id)
     }
     // Check runaway tool loops before any folder/engine/context switch so a stuck loop
     // pauses immediately instead of spending extra handoff or switch work.
@@ -5654,7 +5681,67 @@ export function install(rt) {
     }
     hardPreStepBackoff.delete(agent.id)
     return switchBeforeStep(agent, payload, { hard: true, ...(outcome.overflow ? { overflow: true } : {}) })
-  }, { prepend: true })
+  } catch (error) { recordStepFailure(payload, error); throw error } }, { prepend: true })
+
+  // [2026-11-05] A step failure used to reach the chat as a bare message: DSH reports
+  // the turn with a message and a code and no frames, so nothing named the line that
+  // threw. The main pre-step handler above (which calls the rest of the chain) passes
+  // its failure here and the stack is recorded once per failed step. It changes
+  // nothing about the outcome: the handler rethrows the error exactly as it came.
+  function recordStepFailure(payload, error) {
+    {
+      try {
+        const sessionId = payload?.agent?.id
+        rt.noteFailure?.({
+          source: 'turn',
+          text: error?.message ?? String(error),
+          code: typeof error?.code === 'string' ? error.code : undefined,
+          stack: typeof error?.stack === 'string' ? error.stack : undefined,
+          bot: rt.botOf?.(rt.selfOf?.(sessionId))?.name,
+          where: placeOf(sessionId),
+          sessionId,
+        })
+      } catch { /* never let the reporter change the failure */ }
+    }
+  }
+
+  // [2026-11-05] DSH resolves the tool set and assembles the system prompt BEFORE it
+  // enters the pre-step chain, so a throw there reaches the chat as a bare message and
+  // no pre-step listener can ever see it. These two seams are the only code that runs
+  // in that window. Wrapping them records the frames once and rethrows unchanged, so
+  // nothing about behaviour moves. A seam that is missing or already wrapped is skipped.
+  const wrappedSeams = new WeakSet()
+  for (const seam of [
+    { label: 'tools.resolve', service: () => ctx.get('tools'), method: 'resolve' },
+    { label: 'systemPrompt.assemble', service: () => ctx.get('systemPrompt'), method: 'assemble' },
+  ]) {
+    try {
+      const service = seam.service()
+      const original = service?.[seam.method]
+      if (service === undefined || service === null || typeof original !== 'function' || wrappedSeams.has(service)) continue
+      wrappedSeams.add(service)
+      service[seam.method] = async function wrappedSeam(...args) {
+        try {
+          return await original.apply(this, args)
+        } catch (error) {
+          try {
+            const agent = args?.[0]?.agent ?? (args?.[0]?.session === undefined ? undefined : { id: args[0].session.id })
+            const sessionId = agent?.id ?? agent?.session?.id
+            rt.noteFailure?.({
+              source: 'turn',
+              text: `${seam.label}: ${error?.message ?? String(error)}`,
+              code: typeof error?.code === 'string' ? error.code : undefined,
+              stack: typeof error?.stack === 'string' ? error.stack : undefined,
+              bot: rt.botOf?.(rt.selfOf?.(sessionId))?.name,
+              where: 'before the pre-step chain',
+              sessionId,
+            })
+          } catch { /* never let the reporter change the failure */ }
+          throw error
+        }
+      }
+    } catch { /* a seam we cannot wrap must not stop the plugin loading */ }
+  }
 
   // `messages` left the inbox for this step, so persist and flush them back into the
   // old inbox immediately before starting the switch so a crash never drops them.
@@ -6029,6 +6116,15 @@ export function install(rt) {
     if (lines !== undefined && Number.isFinite(measured?.nodes?.[0]?.tokens)) {
       contextRuntime.checkPrefixShare(agent.id, { prefixTokens: measured.nodes[0].tokens, usable: lines.usable })
     }
+    // [2026-11-10 local] The first idle check of a fresh part measures the request it
+    // really sent (system prompt and tools included) and takes that as the base.
+    if (rebase.has(agent.id) && tokens !== undefined && lines !== undefined) {
+      rebase.delete(agent.id)
+      if (tokens < lines.hard) {
+        partBase.set(agent.id, Math.max(partBase.get(agent.id) ?? 0, tokens))
+        return
+      }
+    }
     lowerPartBase(agent.id, tokens)
     if (lines !== undefined && tokens !== undefined && tokens < lines.hard) clearHardCooldowns(agent.id)
     if (lines === undefined || tokens === undefined || tokens < lines.check) {
@@ -6044,6 +6140,9 @@ export function install(rt) {
     const forceRecheck = midTurnCondensed.has(agent.id) || retryDeferredSwitch
     if (!forceRecheck && !grown(agent.id, tokens, lines)) return
     const hard = tokens >= lines.hard
+    // [2026-11-10 local] A part that has had fewer than two real inputs (the handoff
+    // note does not count) is never moved on for size below the hard line.
+    if (!hard && realInputs(agent.session) < 2) return
     if (activeCooldown(noteFailures.get(agent.id), hard) || activeCooldown(roomRetry.get(agent.id), hard)) return
     checking.add(agent.id)
     try {

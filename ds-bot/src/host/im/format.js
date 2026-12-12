@@ -233,8 +233,12 @@ function telegramLines(lines, formatBefore, limit) {
   return rendered
 }
 
+// [local] Blocks split on blank lines, so they join with one: a Telegram message keeps
+// its paragraphs apart instead of running them together.
+const BLOCK_JOIN = '\n\n'
+
 export function toPlain(markdown) {
-  return blocks(markdown).map(renderPlain).join('\n')
+  return blocks(markdown).map(renderPlain).join(BLOCK_JOIN)
 }
 
 const points = text => Array.from(text).length
@@ -631,6 +635,86 @@ function unitsWithin(text, limit) {
   return at
 }
 
+// [local] Line tests the card layout below needs.
+const CARD_HEADING_RE = /^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$/
+const CARD_LIST_RE = /^\s{0,3}(?:[-*+]|\d{1,3}[.)])\s+/
+const CARD_RULE_RE = /^\s{0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/
+const CARD_TABLE_ROW_RE = /^\s*\|.*\|\s*$/
+
+// Card layout (Steve, 2026-11-12): at most two sentences per paragraph, and a blank
+// line before the first list item and between items. Only whitespace changes: a
+// sentence boundary inside a long paragraph becomes a blank line. A boundary is .!?
+// followed by space and a capital letter, or a CJK full stop, so decimals, versions
+// and URLs never split; inline code, fences, headings, tables and list items are
+// left as they are.
+const SENTENCE_GAP = /(?<=[.!?]["'”’)\]]*)(\s+)(?=["'“‘([]?\p{Lu})|(?<=[。！？])()(?=\S)/gu
+const SENTENCE_END = /(?:[.!?]["'”’)\]]*|[。！？])\s*$/u
+// A full stop after one of these ends no sentence.
+const ABBREVIATION = /\b(?:Mr|Mrs|Ms|Dr|St|Jr|Sr|vs|etc|Inc|Ltd|No|e\.g|i\.e)\.["'”’)\]]*\s*$/i
+
+function layoutParagraph(lines) {
+  const pieces = []
+  for (const line of lines) {
+    // Code spans keep their length but can hold no sentence boundary.
+    const masked = line.replace(/`[^`]*`/g, span => '\u0001'.repeat(span.length))
+    let from = 0
+    for (const gap of masked.matchAll(SENTENCE_GAP)) {
+      if (ABBREVIATION.test(masked.slice(0, gap.index))) continue
+      pieces.push({ text: line.slice(from, gap.index), ends: true, sep: line.slice(gap.index, gap.index + gap[0].length) })
+      from = gap.index + gap[0].length
+    }
+    pieces.push({ text: line.slice(from), ends: SENTENCE_END.test(masked) && !ABBREVIATION.test(masked), sep: '\n' })
+  }
+  let count = 0
+  let out = ''
+  for (const [index, piece] of pieces.entries()) {
+    out += piece.text
+    if (index === pieces.length - 1) break
+    if (piece.ends) count += 1
+    if (piece.ends && count === 2) {
+      out += '\n\n'
+      count = 0
+    } else {
+      out += piece.sep
+    }
+  }
+  return out
+}
+
+export function cardLayout(markdown) {
+  const out = []
+  let paragraph = []
+  let fenced = false
+  const flush = () => {
+    if (paragraph.length > 0) out.push(layoutParagraph(paragraph))
+    paragraph = []
+  }
+  for (const line of String(markdown ?? '').split('\n')) {
+    if (line.startsWith('```')) {
+      flush()
+      fenced = !fenced
+      out.push(line)
+      continue
+    }
+    if (fenced) { out.push(line); continue }
+    if (line.trim() === '') { flush(); out.push(line); continue }
+    if (CARD_LIST_RE.test(line)) {
+      flush()
+      if (out.length > 0 && out.at(-1).trim() !== '') out.push('')
+      out.push(line)
+      continue
+    }
+    if (CARD_HEADING_RE.test(line) || CARD_RULE_RE.test(line) || CARD_TABLE_ROW_RE.test(line)) {
+      flush()
+      out.push(line)
+      continue
+    }
+    paragraph.push(line)
+  }
+  flush()
+  return out.join('\n')
+}
+
 export function chunkTelegram(markdown, limit = 4096) {
   const chunks = []
   let formatProse = true
@@ -651,10 +735,10 @@ export function chunkTelegram(markdown, limit = 4096) {
     }
     const blockHtml = block.kind === 'code' ? renderCodeHtml(block) : lines.map(line => line.html).join('\n')
     const blockText = block.kind === 'code' ? renderPlain(block) : lines.map(line => line.text).join('\n')
-    const candidate = html === '' ? blockHtml : `${html}\n${blockHtml}`
+    const candidate = html === '' ? blockHtml : `${html}${BLOCK_JOIN}${blockHtml}`
     if (points(candidate) <= limit) {
       html = candidate
-      text = text === '' ? blockText : `${text}\n${blockText}`
+      text = text === '' ? blockText : `${text}${BLOCK_JOIN}${blockText}`
       continue
     }
     flush()

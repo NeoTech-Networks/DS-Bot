@@ -48,6 +48,39 @@ const VERSION_FAIL_TTL_MS = 30_000
 // DS Bot's own guards (this_session target, no background-task scheduling/plugin edits,
 // and human-only plugin approval + kill-list/slot sync) still apply when bridged calls execute.
 const BRIDGED_SCHEDULE_TOOLS = ['schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit']
+// Local patch 2026-12-05 (coding-memory-safe): a coding owner moved onto a CLI
+// keeps every tool its own DSH Agent holds now. Only what the live Agent is
+// scoped to crosses, so a server the Bot is off stays off and nothing widens.
+// A bridged call is emitted as a DSH tool call in the Bot's own Session, so
+// DSH's approval, guards and tool ownership run on it as on any model call;
+// mcp.js refuses a call to a name not listed right now.
+// Left out, each with the CLI's own equivalent, by engine. Every engine runs
+// shell and file work in its own tools. Only Claude Code is proven to hold web
+// search and fetch and skills natively (2.1.337 init tool list), and only its
+// launch gets the memory bridge (claude.js); any other engine keeps the
+// Agent's own copies of those, or it would lose them.
+const SHELL_FILE_NATIVE_TOOLS = ['bash', 'pwsh', 'Read', 'Write', 'Edit', 'Glob', 'Grep']
+const NATIVE_DUPLICATES = {
+  claude: { tools: new Set([...SHELL_FILE_NATIVE_TOOLS, 'web_search', 'web_fetch', 'Skill']), prefixes: ['mcp__claude-memory-bridge__'] },
+  other: { tools: new Set(SHELL_FILE_NATIVE_TOOLS), prefixes: [] },
+}
+// An engine that cannot be named keeps the Claude Code rule, the narrower list.
+const nativeDuplicatesOf = engineKind => (engineKind === undefined || engineKind === 'claude' ? NATIVE_DUPLICATES.claude : NATIVE_DUPLICATES.other)
+// run_code is DSH's program transport, not a registered tool: it never crosses
+// from the Agent's own enumeration. It crosses only when the turn itself
+// declares it (a PTC root), taken from that turn's tool list; a bridged call to
+// it is the same model-direct run_code, so every call its program makes runs
+// through DSH's pre-execute policy, guards and approvals as a model program's.
+const RUN_CODE = 'run_code'
+export const bridgedAgentTool = (name, engineKind) => {
+  if (typeof name !== 'string' || name === '' || name === RUN_CODE) return false
+  const native = nativeDuplicatesOf(engineKind)
+  return !native.tools.has(name) && !native.prefixes.some(prefix => name.startsWith(prefix))
+}
+const declaredRunCode = (options) => {
+  const transport = Array.isArray(options?.tools) ? options.tools.find(tool => tool?.name === RUN_CODE) : undefined
+  return transport === undefined ? undefined : { name: RUN_CODE, description: transport.description, parameters: transport.parameters }
+}
 const BRIDGED_HARNESS_TOOLS = [...BRIDGED_SCHEDULE_TOOLS, 'plugin_manager']
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 
@@ -141,6 +174,26 @@ function ownPresetOf(rt, sessionId) {
 const spawnEngineWithHooks = (kind, route, spec, hooks) => (kind === 'acp' ? new AcpEngine(route, spec, { findExecutable })
   : kind === 'codex' ? new CodexEngine(route, spec, { findExecutable, ...hooks })
     : new ClaudeEngine(route, spec, { findExecutable, ...hooks }))
+
+const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/
+// Local patch 2026-12-05 (coding-memory-safe): the skills the Session's own DSH
+// catalog advertises to the model, so a Claude Code launch can give back exactly
+// those, and no others, where the user's Claude Code settings hide them. A
+// catalog that cannot be read gives nothing back: the launch stays as it was.
+export async function modelSkillsOf(ctx, sessionId, { timeoutMs = 5_000 } = {}) {
+  if (typeof sessionId !== 'string' || sessionId === '') return []
+  const catalog = serviceOf(ctx, 'sessionSkillCatalog') ?? ctx?.get?.('sessionSkillCatalog')
+  if (typeof catalog?.list !== 'function') return []
+  try {
+    const value = await catalog.list({ sessionId }, AbortSignal.timeout(timeoutMs))
+    const skills = Array.isArray(value?.skills) ? value.skills : []
+    return [...new Set(skills
+      .filter(skill => skill?.modelInvocable === true && typeof skill.name === 'string' && SKILL_NAME.test(skill.name))
+      .map(skill => skill.name))].sort()
+  } catch {
+    return []
+  }
+}
 
 export function install(rt, {
   probeSignIn: checkSignIn = probeSignIn,
@@ -427,7 +480,7 @@ export function install(rt, {
       unblockSameEngineBots(route)
     }
   }
-  const spawnEngine = (kind, route, spec) => spawnEngineWithHooks(kind, route, spec, { onQuotaUpdate })
+  const spawnEngine = (kind, route, spec) => spawnEngineWithHooks(kind, route, spec, { onQuotaUpdate, modelSkillsFor: sessionId => modelSkillsOf(ctx, sessionId) })
 
   const adapter = new LocalAgentAdapter({
     rt,
@@ -544,12 +597,17 @@ export function install(rt, {
       // A configured folder can be gone (deleted, or a drive that is not mounted); the CLI then
       // cannot start there, so fall back to where this Session really is, then to the team folder.
       try {
+        // [local] Prefer the live Agent's Session. DSH keys working directories to the live
+        // Session, so a stand-in object built from the header reads as DSH's default folder:
+        // on the cold path the header's own folder comes first.
+        session ??= ctx.get?.('agents')?.get?.(sessionId)?.session
+        const cold = session === undefined && rt.readSessionHeader !== undefined
         const found = await cliStartFolder({
           sessionId,
           session,
           resolveSession: async id => (await rt.resolveAgent(id)).session,
           readSessionHeader: rt.readSessionHeader,
-          sessionFolder: rt.sessionFolder,
+          sessionFolder: target => (cold ? target?.header?.cwd ?? rt.sessionFolder?.(target) : rt.sessionFolder?.(target)),
           isFolder: rt.isFolder,
           fallbacks: [rt.teamFolder?.(), tmpdir()],
         })
@@ -565,7 +623,8 @@ export function install(rt, {
       // Close the coalesced tools/change mask window before reading live schemas
       // so a tools/list during a burst cannot leak connector-off tools (#3000).
       rt.flushPendingToolMasks?.()
-      // DS Bot's own team tools cross the bridge; the CLI keeps its own. DSH's
+      // The Agent's scoped tools cross the bridge (bridgedAgentTool); the CLI
+      // keeps its own. Under PTC only the names below can be probed. DSH's
       // schedule tools ride along too: they are not team tools (they belong to the
       // harness preset), but without them the CLI finds no scheduling tool in the
       // MCP catalog at all and falls back on its own native scheduler — invisible
@@ -574,26 +633,30 @@ export function install(rt, {
       // `notifications/tools/list_changed` immediately serves fresh tools/list
       // without waiting for the next adapter.stream() turn.
       const names = new Set([...rt.teamTools.map(def => def.name), 'approve_agent_action', ...BRIDGED_HARNESS_TOOLS])
+      const route = options?.provider
+      const engineKind = typeof route === 'string' ? engineSpecOf(route, customAgents(), profiles(), { home: rt.home })?.kind : undefined
+      const bridged = tool => bridgedAgentTool(tool?.name, engineKind)
+      const transport = declaredRunCode(options)
+      const withTransport = list => (transport === undefined ? list : [...list, transport])
       const liveAgent = sessionId === undefined ? undefined : ctx.get?.('agents')?.get?.(sessionId)
       const live = liveAgent === undefined ? undefined : toolSchemasOf(ctx, liveAgent)
-      if (live !== undefined) return live.filter(tool => names.has(tool.name))
+      if (live !== undefined) return withTransport(live.filter(bridged))
       // Under a PTC root whose bulk enumeration returns only `run_code` (or throws),
       // probe the registry per bridged tool name so Agent-scoped registrations and
       // restrictions remain authoritative (#2553).
       if (liveAgent !== undefined) {
         const probed = toolSchemasByName(ctx, liveAgent, names)
-        if (probed !== undefined && probed.length > 0) return probed
+        if (probed !== undefined && probed.length > 0) return withTransport(probed)
       }
-      const fromOptions = (options?.tools ?? []).filter(tool => names.has(tool.name))
-      if (fromOptions.length > 0) return fromOptions
+      const fromOptions = (options?.tools ?? []).filter(bridged)
+      if (fromOptions.length > 0) return withTransport(fromOptions)
       // Last resort under a PTC-only stream (`options.tools === [run_code]`) when
       // the host cannot enumerate or look up bound tools by name: project the Bot's
       // currently scoped team/local-agent tools directly.
-      const ptcOnly = Array.isArray(options?.tools) && options.tools.some(tool => tool?.name === 'run_code')
-      if (ptcOnly && sessionId !== undefined && typeof rt.scopedToolsOf === 'function') {
-        return rt.scopedToolsOf(sessionId).filter(tool => names.has(tool.name))
+      if (transport !== undefined && sessionId !== undefined && typeof rt.scopedToolsOf === 'function') {
+        return withTransport(rt.scopedToolsOf(sessionId).filter(bridged))
       }
-      return []
+      return withTransport([])
     },
   })
 

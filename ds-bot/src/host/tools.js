@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { readAvatar } from './avatar.js'
+import { EXIT_PLAN_MODE, judgeCard, logCard, logGate, planTitle, refusePlan, viewLabels } from './card-gate.js'
 import { carryPrefixReusableCompaction, createSystemPromptPinner } from './cache-prefix.js'
 import {
   CATALOG_PACK_TOOLS,
@@ -2020,6 +2021,10 @@ export function install(rt) {
         .filter(option => option.label !== '')
         .slice(0, 6)
       if (options.length === 0) return 'Give at least one option.'
+      // A job another Bot sent is decided by that Bot, in its own chat (card-gate.js).
+      const judged = judgeCard(rt, id, options)
+      logCard(rt, 'ask_user', judged, args.question)
+      if (!judged.allowed) return judged.text
       const prevQuestion = rt.own(state.questions, id)
       if (prevQuestion !== undefined && ((prevQuestion.callSessionId ?? id) !== id || prevQuestion.callId !== exec.callId)) {
         rt.closeCard(id, prevQuestion, 'dismissed')
@@ -2080,6 +2085,42 @@ export function install(rt) {
       latestViews.delete(oldest)
     }
   }
+
+  rt.teamTools.push(defineTool({
+    name: 'void_question',
+    description: 'Main Bot only. Withdraw the question card another Bot left open for the user, when it no longer applies. The card leaves the screen, a late click on it is refused, and the Bot is told in a new turn.',
+    parameters: {
+      bot: { type: 'string', required: true, description: 'Exact Bot name from list_bots' },
+      reason: { type: 'string', description: 'Why it was voided; the Bot reads this' },
+    },
+    output,
+    async execute(args, exec) {
+      await rt.load()
+      const sender = callerBot(exec)
+      if (sender === undefined || !rt.isMain(sender.id)) refuse('Only a Main Bot can void a question.')
+      const target = rt.findBot(args.bot)
+      if (target === undefined) refuse(`No Bot named ${args.bot}. Team: ${Object.values(state.bots).map(bot => bot.name).join(', ')}`)
+      const chat = rt.chatOf(target.id)
+      const question = rt.own(state.questions, chat)
+      if (question === undefined) refuse(`${target.name} has no open question.`)
+      // [local] closeCard closes the card in the chat and the Inbox, and since 0.4.3 also
+      // resolves its coordination wait; the card itself leaves state as upstream does it.
+      rt.closeCard(chat, question, 'dismissed')
+      delete state.questions[chat]
+      await rt.save()
+      if (target.id === sender.id) return 'Your question is voided.'
+      const why = String(args.reason ?? '').trim()
+      const text = `Your question "${question.question}" is withdrawn, so no answer to it will reach you. Do not act on it.${why ? `
+Reason: ${why}` : ''}`
+      try {
+        await rt.deliver({ fromId: sender.id, toId: target.id, text, role: 'voided', ...callerRoom(exec) })
+      } catch (error) {
+        rt.warn('ds-bot: telling %s its question was voided failed: %s', target.name, error)
+        return `The question of ${target.name} is voided, but ${target.name} could not be told. Tell it with note_bot.`
+      }
+      return `The question of ${target.name} is voided and it has been told.`
+    },
+  }))
 
   rt.teamTools.push(defineTool({
     name: 'show_view',
@@ -2148,6 +2189,10 @@ export function install(rt) {
         }
         return `The view is on screen.${revisionNote}`
       }
+      // [local] An interactive view is a card like ask_user's, so the same gate decides it.
+      const judged = judgeCard(rt, id, viewLabels(view))
+      logCard(rt, 'show_view', judged, title)
+      if (!judged.allowed) return judged.text
       const imOrigin = rt.captureImOrigin?.(owner === undefined ? id : rt.roomOf(owner.roomId)?.sessionId ?? owner.roomId)
       const prevView = rt.own(state.views, id)
       if (prevView !== undefined && ((prevView.callSessionId ?? id) !== id || prevView.callId !== exec.callId)) {
@@ -3361,6 +3406,13 @@ export function install(rt) {
     const target = exec.arguments?.target
     if (SCHEDULE_TARGET_TOOLS.includes(exec.name) && target !== undefined && target !== 'this_session') {
       return rt.canScheduleInGroup?.(exec.agent.id) ? GROUP_SCHEDULE_TARGET_REFUSAL : SCHEDULE_TARGET_REFUSAL
+    }
+    if (exec.name === EXIT_PLAN_MODE) {
+      // A plan for a job another Bot sent is approved through that Bot (card-gate.js).
+      const refused = refusePlan(rt, exec.agent?.id)
+      if (refused === undefined) return undefined
+      void logGate(rt, { bot: refused.bot, manager: refused.manager, tool: EXIT_PLAN_MODE, title: planTitle(exec.arguments?.plan) })
+      return refused.text
     }
     return DELEGATION_TOOLS.includes(exec.name) ? DELEGATION_REFUSAL : undefined
   })

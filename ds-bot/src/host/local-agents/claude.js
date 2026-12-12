@@ -37,12 +37,14 @@ export class ClaudeEngine {
     systemFileThreshold = DEFAULT_SYSTEM_FILE_THRESHOLD,
     resultGraceMs = DEFAULT_RESULT_GRACE_MS,
     resultFallbackMs = DEFAULT_RESULT_FALLBACK_MS,
+    modelSkillsFor,
     mcpReconnectTimeoutMs = DEFAULT_MCP_RECONNECT_TIMEOUT_MS,
     cancelAckTimeoutMs = DEFAULT_CANCEL_ACK_TIMEOUT_MS,
   } = {}) {
     this.route = route
     this.engine = engine
     this.findExecutable = findExecutable
+    this.modelSkillsFor = modelSkillsFor
     this.onQuotaUpdate = onQuotaUpdate
     this.systemFileThreshold = systemFileThreshold
     this.resultGraceMs = resultGraceMs
@@ -188,6 +190,12 @@ class ClaudeSession {
       if (this.child !== undefined) return this
     }
     if (bin === undefined) throw Object.assign(new Error(`${this.engine.engine.name} is not installed`), { code: 'NO_ADAPTER' })
+    let modelSkills = []
+    if (typeof this.engine.modelSkillsFor === 'function' && !this.engine.noSkillSettings) {
+      try { modelSkills = await this.engine.modelSkillsFor(this.dshSessionId) } catch { modelSkills = [] }
+      if (this.dead) throw Object.assign(new Error(`${this.engine.engine.name} closed while starting`), { code: 'LOCAL_AGENT_EXIT' })
+      if (this.child !== undefined) return this
+    }
     this.engine.bin = bin
     // Fixture scripts in tests ride in spec.args ahead of the real CLI flags.
     // The stream-json formats only exist in print mode: without `--print` the
@@ -241,6 +249,19 @@ class ClaudeSession {
     // permission is refused outright. `stdio` sends it here as a
     // control_request, which becomes the Bot's approval card.
     args.push('--permission-prompt-tool', 'stdio')
+    // Local patch 2026-11-09 (codebots): coding bots run at high effort unless
+    // the engine sets its own, and load only the bot tools plus the
+    // work-history search, never the user's business MCP servers.
+    args.push('--effort', this.engine.engine.effort ?? 'high')
+    const mcpServers = {
+      'claude-memory-bridge': {
+        type: 'stdio',
+        command: 'C:\\Users\\SteveDempsey\\AppData\\Local\\Programs\\Python\\Python314\\python.exe',
+        args: ['C:\\Claude\\integrations\\Claude Memory Bridge\\server.py'],
+      },
+    }
+    if (mcp !== undefined) mcpServers.dsbot = { type: 'http', url: mcp.url, headers: { Authorization: `Bearer ${mcp.token}` } }
+    args.push('--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers }))
     // Print mode has no interactive TTY: hide Claude Code's built-in
     // AskUserQuestion tool so the model uses DS Bot's MCP ask_user card (or
     // plain text) instead of hitting a silent "user did not answer" failure (#3315).
@@ -250,12 +271,34 @@ class ClaudeSession {
     }
     this.hasMcp = mcp !== undefined
     if (mcp !== undefined) {
-      args.push('--mcp-config', JSON.stringify({
-        mcpServers: { dsbot: { type: 'http', url: mcp.url, headers: { Authorization: `Bearer ${mcp.token}` } } },
-      }))
       // DS Bot's own team tools need no approval, as for a model-backed Bot:
       // toolsFor() already narrowed what this Bot may call.
       args.push('--allowedTools', 'mcp__dsbot')
+    }
+    // Local patch 2026-12-05 (coding-memory-safe): the user's Claude Code
+    // settings may hide skills from the model that this Bot's DSH catalog offers
+    // it. `--settings` is merged key by key over the user's file (checked on CLI
+    // 2.1.337), so only these names change and the user's file is never written.
+    // A file, not argv: hundreds of names would pass Windows' shim limit.
+    if (Array.isArray(modelSkills) && modelSkills.length > 0) {
+      try {
+        const dir = mkdtempSync(join(tmpdir(), 'dsb-claude-settings-'))
+        this.settingsDir = dir
+        try { chmodSync(dir, 0o700) } catch {}
+        const settingsFile = join(dir, 'settings.json')
+        const skillOverrides = Object.fromEntries(modelSkills.map(name => [name, 'on']))
+        writeFileSync(settingsFile, JSON.stringify({ skillOverrides }), { flag: 'wx', mode: 0o600 })
+        if (this.onProcessExit === undefined) {
+          this.onProcessExit = () => { this.cleanupSystemFile() }
+          process.once('exit', this.onProcessExit)
+        }
+        args.push('--settings', settingsFile)
+        this.usedSkillSettings = true
+      } catch {
+        // Without the file the launch is the one the Bot had before this patch.
+        this.cleanupSettingsFile()
+        this.usedSkillSettings = false
+      }
     }
     this.resumeId = resumeId
     cwd = resolve(cwd ?? process.cwd())
@@ -307,6 +350,10 @@ class ClaudeSession {
       }
       if (this.usedHookEvents === true && /unknown option.*include-hook-events|unrecognized option.*include-hook-events/i.test(stderr)) {
         this.engine.noHookEvents = true
+        this.cliFlagUnsupported = true
+      }
+      if (this.usedSkillSettings === true && /unknown option.*--settings|unrecognized option.*--settings/i.test(stderr)) {
+        this.engine.noSkillSettings = true
         this.cliFlagUnsupported = true
       }
       if (this.usedAddDir === true && /unknown option.*add-dir|unrecognized option.*add-dir/i.test(stderr)) {
@@ -996,9 +1043,17 @@ class ClaudeSession {
       process.off('exit', this.onProcessExit)
       this.onProcessExit = undefined
     }
+    this.cleanupSettingsFile()
     const dir = this.systemPromptDir
     if (dir === undefined) return
     this.systemPromptDir = undefined
+    try { rmSync(dir, { recursive: true, force: true }) } catch {}
+  }
+
+  cleanupSettingsFile() {
+    const dir = this.settingsDir
+    if (dir === undefined) return
+    this.settingsDir = undefined
     try { rmSync(dir, { recursive: true, force: true }) } catch {}
   }
 

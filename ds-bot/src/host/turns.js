@@ -66,6 +66,9 @@ export function turnFailure(error) {
     message,
     ...(status === undefined ? {} : { status }),
     ...(requestId === undefined ? {} : { requestId }),
+    // Kept so a turn failure can name its own line in the diagnostics log. A provider
+    // error has no stack worth keeping, and AUTH already dropped its message.
+    ...(code !== 'AUTH' && typeof error?.stack === 'string' ? { stack: error.stack } : {}),
     ...(providerRetryAfterMs === undefined ? {} : { providerRetryAfterMs }),
   }
 }
@@ -242,6 +245,11 @@ export function prematureCutOff(usage, route) {
 const PROMISED_WORK = /(?:^(?:收到|好的|明白|好|行|没问题|了解)[，,、。.!！：\s]*(?:我(?:现在|这就|先|马上|立刻|去|来)?(?:开始|着手|去|来|准备)?(?:排查|检查|调查|查看|看看|搜索|搜一下|分析|处理|执行|运行|跑一下|修改|修复|实现|编写|整理|验证|测试|读一下|翻一下)(?!过了|过(?:[，,。.!！、；;\s]|$)|完了|完毕|好了)|(?:现在|马上|立刻)?(?:开始|着手)(?:执行|处理|排查|检查|调查|干活|开工)(?!过了|过(?:[，,。.!！、；;\s]|$)|完了|完毕|好了)|开工(?:[。！!，,\s]|$))|^(?:开工(?:[。！!，,\s]|$)|我(?:现在|这就|先|马上|立刻)(?:开始|着手|去)(?:排查|检查|调查|查看|搜索|分析|处理|执行|运行|修改|修复|实现|编写|整理|验证|测试)(?!过了|过(?:[，,。.!！、；;\s]|$)|完了|完毕|好了))|\b(?:(?:i\s+will|i'll|let\s+me|going\s+to)\s+(?:start|begin|check|look\s+into|investigate|search|run|inspect|read|fix|implement|work\s+on)\b|(?:starting|beginning)\s+(?:the\s+)?(?:investigation|check|search|work|execution|analysis)\b|^on\s+it[,.\s!]+(?:i'll|i\s+will|let\s+me|starting|checking)\b))/i
 export const promisesWork = text => typeof text === 'string' && text.trim().length <= 240 && PROMISED_WORK.test(text.trim())
 
+// What a hand-back carries in place of the body. The Bot already read that message in
+// this Session, so sending it again makes the model read one message twice; the pointer
+// is enough to say the work is over and this one is now due an answer.
+export const HANDED_BACK = 'You read its text during that task; it is above in this session. Answer it now.'
+
 export function install(rt) {
   const { ctx, state } = rt
 
@@ -386,6 +394,11 @@ export function install(rt) {
   // late settlement notices from these stopped children must not wake the parent (#701).
   const stoppedSubagents = new Set()
   const stoppedSubagentParents = new Set()
+  // [2026-11-28 local] A user message queued behind a busy turn is logged once when it
+  // is queued and again when it is delivered. Message id → the time it was first queued,
+  // so a message sent before a card was asked does not close that card on delivery.
+  const firstQueued = new Map()
+  const FIRST_QUEUED_MAX = 500
   // Sessions whose background tool jobs were stopped by the user; late `tool-jobs`
   // settlement notices for stopped job IDs are suppressed without affecting new work.
   const stoppedToolJobSessions = new Set()
@@ -1599,7 +1612,7 @@ export function install(rt) {
   /** @type {Record<string, string>} */
   let activity = {}
   const activityOf = (tool) => {
-    if (/^(message_bot|delegate_work|ask_back|answer_work|cancel_work|note_bot|stop_bot|create_bot|update_bot|create_group|update_group|delete_group|post_to_group)$/.test(tool)) return 'sending'
+    if (/^(message_bot|delegate_work|ask_back|answer_work|cancel_work|note_bot|stop_bot|void_question|create_bot|update_bot|create_group|update_group|delete_group|post_to_group)$/.test(tool)) return 'sending'
     if (tool === 'group_relay') return 'orbit'
     if (/search|fetch|browse|browser|read|grep|glob|list/i.test(tool)) return 'searching'
     return 'working'
@@ -1846,8 +1859,10 @@ export function install(rt) {
     }
   }
 
-  const claimTrigger = (sessionId, entry, info) => {
+  const claimTrigger = (sessionId, entry, info, text) => {
     entry.info = info
+    // [local] The trigger's text without its header line, for the card gate (card-gate.js).
+    entry.infoText = typeof text === 'string' ? text : undefined
     if (rt.groupOwners.has(sessionId)) {
       if (info.role === 'room') roomWaiters.get(info.exchangeId)?.recordActivity?.(entry.turn)
       return
@@ -2020,6 +2035,7 @@ export function install(rt) {
       code: failure.code,
       status: failure.status,
       requestId: failure.requestId,
+      stack: failure.stack,
       bot: rt.botOf(rt.selfOf(id))?.name ?? (rt.roomOf(id) ? undefined : 'unknown Bot'),
       where: placeOf(id),
       sessionId: id,
@@ -2731,7 +2747,7 @@ export function install(rt) {
         const claimedPendingImages = entry.pendingImages
         const claimedPendingFiles = entry.pendingFiles
         if (claimedPending !== undefined) {
-          claimTrigger(id, entry, claimedPending)
+          claimTrigger(id, entry, claimedPending, claimedPendingText)
           entry.pending = undefined
           entry.pendingText = undefined
           entry.pendingImages = undefined
@@ -2960,7 +2976,7 @@ export function install(rt) {
             entry.pendingFiles = payload.files
           } else if (!opened && !entry.suppressedSubagent && !entry.suppressedToolJobs) {
             markTaken()
-            claimTrigger(id, entry, source)
+            claimTrigger(id, entry, source, extractRelayPayload(event.data.content).text)
           } else if ((source.role === 'reply' || source.role === 'answer' || source.role === 'ask_back')
             && source.work !== undefined && source.work !== rt.workOf?.(entry.info)
             && !(entry.later ?? []).some(item => item.info.exchangeId === source.exchangeId)) {
@@ -3025,15 +3041,21 @@ export function install(rt) {
             rt.userWrote(own)
             rt.resetBotLoops?.(own)
           }
+          // [2026-11-28 local] Any user message answers or supersedes the open question card
+          // and view card, unless the user sent it before the card was asked.
+          const messageId = event.data?.id
+          const sentAt = (messageId !== undefined ? firstQueued.get(messageId) : undefined) ?? event.time ?? Date.now()
+          if (messageId !== undefined) firstQueued.delete(messageId)
+          const sentAfter = card => !(typeof card?.askedAt === 'number' && sentAt < card.askedAt)
           let dropped = false
           const question = state.questions[id]
-          if (question !== undefined) {
+          if (question !== undefined && sentAfter(question)) {
             rt.closeCard(id, question, 'replied', { session, source, ownerComposer })
             delete state.questions[id]
             dropped = true
           }
           const view = state.views?.[id]
-          if (view !== undefined) {
+          if (view !== undefined && sentAfter(view)) {
             rt.closeCard(id, view, 'replied', { session, source, ownerComposer })
             delete state.views[id]
             dropped = true
@@ -3043,6 +3065,11 @@ export function install(rt) {
         break
       }
       case 'agent/inbox/spliced': {
+        for (const inserted of event.data?.inserted ?? []) {
+          if (inserted?.source?.kind !== 'user' || typeof inserted.id !== 'string' || firstQueued.has(inserted.id)) continue
+          firstQueued.set(inserted.id, event.time ?? Date.now())
+          while (firstQueued.size > FIRST_QUEUED_MAX) firstQueued.delete(firstQueued.keys().next().value)
+        }
         if (rt.roomOf(id)) rt.nudgeRoom?.(rt.roomOf(id).id)
         const insertedList = event.data?.inserted ?? []
         if (insertedList.some(message => isWakingWorkSource(message?.source))) {
@@ -3600,7 +3627,8 @@ export function install(rt) {
             fromName: item.info.senderName,
             toId: rt.selfOf(id),
             sessionId: id,
-            text: item.text,
+            // [local] Hand-back pointer: this Session already read the message mid-turn.
+            text: HANDED_BACK,
             ...(item.images?.length ? { images: item.images } : {}),
             ...(item.files?.length ? { files: item.files } : {}),
             role: item.info.role,
@@ -3614,6 +3642,7 @@ export function install(rt) {
             ...coordDeliveryFields(item.info),
             ...(isCoordLater ? { shouldEnqueue: () => isCoordDeliveryActive(item.info) } : {}),
             deferred: true,
+            handedBack: true,
           })).catch((error) => {
             if (isCoordLater && error?.delivered !== true && !isDisposedDeliveryError(error) && isCoordDeliveryActive(item.info)) {
               settleBlockedCoordDelivery(item.info, turnFailure(error), { toolCount: 0 })
@@ -3716,7 +3745,7 @@ export function install(rt) {
             fromId: request.info.senderSessionId,
             toId: rt.selfOf(id),
             sessionId: id,
-            text: request.text,
+            text: HANDED_BACK,
             ...(request.images?.length ? { images: request.images } : {}),
             ...(request.files?.length ? { files: request.files } : {}),
             role: request.info.role,
@@ -3728,6 +3757,7 @@ export function install(rt) {
             ...coordDeliveryFields(request.info),
             ...(isCoordRequest ? { shouldEnqueue: () => isCoordDeliveryActive(request.info) } : {}),
             deferred: true,
+            handedBack: true,
           })).catch((error) => {
             if (request.info.role === 'room' && error?.delivered !== true) rt.finishLateRoomExchange?.(request.info.exchangeId)
             else if (isCoordRequest && error?.delivered !== true && !isDisposedDeliveryError(error) && isCoordDeliveryActive(request.info)) {

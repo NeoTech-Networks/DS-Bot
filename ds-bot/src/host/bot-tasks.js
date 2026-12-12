@@ -882,7 +882,9 @@ export function install(rt) {
     return undefined
   }
 
-  const findAdmittedForSend = async ({ ref, refs, sessionId, requestId, callerSupplied = true, targetOnly = false } = {}) => {
+  // [2026-11-27 local] `scanFleet: false` keeps the cold-disk check to the target's own chain
+  // plus `refs` (a chat's former Bots); the in-memory check across all Bots still runs.
+  const findAdmittedForSend = async ({ ref, refs, sessionId, requestId, callerSupplied = true, targetOnly = false, scanFleet = true } = {}) => {
     if (requestId === undefined) return { admitted: false }
     const owner = logicalOwnerOf(sessionId) ?? logicalOwnerOf(ref)
     const ownerKey = ownerKeyOf(owner)
@@ -1031,7 +1033,9 @@ export function install(rt) {
         else addCandidate(extraRef, false)
       }
     }
-    if (isImRequest && !targetOnly) {
+    // [2026-11-27 local] Reading every Bot's cold log per message is what jammed Telegram: the
+    // adapter handles one update at a time, so a slow or corrupt peer log blocked every chat.
+    if (isImRequest && !targetOnly && scanFleet) {
       for (const bot of Object.values(state.bots ?? {})) addBotCandidates(bot, false)
       for (const room of Object.values(state.rooms ?? {})) addRoomCandidates(room, false)
     }

@@ -8,6 +8,7 @@ import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { replaceFile, syncDirRequired } from '../files.js'
 import { viewCardText } from '../parts.js'
+import { cardLayout } from './format.js'
 import { imPlatform, IM_PLATFORMS } from '../../shared/im-platforms.js'
 import { REPLY_KIND, shouldHideSilentText, SOURCE_KIND } from '../constants.js'
 import { isContextOnlySource } from '../context-messages.js'
@@ -18,6 +19,7 @@ import { adapters } from './platforms/index.js'
 import { boundedFetch } from './platforms/media.js'
 import { imViewChoices } from './view-choices.js'
 import { imViewFormText, isLegacyImViewFormAnswer, parseImViewForm } from './view-form.js'
+import { optionDescriptions, viewImText } from './view-text.js'
 
 const RECONCILE_MS = 15_000
 const RUNTIME_SAVE_MS = 400
@@ -104,7 +106,7 @@ export function install(rt) {
         requested: 'A connection request was sent to DS Bot; allow it in Settings → IM on the computer.',
         unbound: 'This IM bot is not bound to a Bot yet; pick one in DS Bot Settings → IM.',
         unboundGroup: 'This group is not bound yet; pick a group or a Bot for it in DS Bot Settings → IM.',
-        connected: `Connected — you can talk to ${values.target} now.`,
+        connected: `Connected: you can talk to ${values.target} now.`,
         stopped: 'Stopped.',
         idle: 'Nothing is running.',
         backgroundRetired: '/background is retired. Send a message directly to queue it, or use /steer <message>.',
@@ -114,10 +116,10 @@ export function install(rt) {
         greeting: `Hello, I am ${values.name}.`,
         question: `${values.bot} asks: `,
         approval: `${values.bot} asks for approval: `,
-        privacyApproval: `${values.bot} needs your approval — please review it on your computer or phone.`,
+        privacyApproval: `${values.bot} needs your approval: please review it on your computer or phone.`,
         privacyApprovalRefused: 'Privacy approvals must be completed on your computer or phone.',
-        secretAsk: `${values.bot} needs the key ${values.name} — fill it on the computer or the phone app.`,
-        viewShow: `${values.bot} shared a card — answer it on the computer or the phone app.`,
+        secretAsk: `${values.bot} needs the key ${values.name}: fill it on the computer or the phone app.`,
+        viewShow: `${values.bot} shared a card: answer it on the computer or the phone app.`,
         answered: 'answered',
         numbers: 'reply with the number',
         numbersMulti: 'reply with the numbers, separated by spaces',
@@ -125,6 +127,18 @@ export function install(rt) {
         quoteMissing: 'Replying to an earlier message (its text is not available).',
         allow: 'Allow once',
         reject: 'Reject',
+        typeOwn: 'Type my own answer',
+        typePrompt: 'Type your answer and send it.',
+        skillAsk: `${values.bot} proposes a skill update: `,
+        rulesAsk: `${values.bot} proposes a change to the project rules: `,
+        skillNew: 'new skill',
+        skillChange: 'change to skill',
+        skillWhy: 'Why',
+        approve: 'Approve',
+        decline: 'Decline',
+        approved: 'approved',
+        declined: 'declined',
+        approveFailed: `Could not apply it: ${values.error}. The card stays open; approve again or decline it.`,
       },
       zh: {
         requested: '已向 DS Bot 发出连接请求，请在电脑上的 DS Bot 设置 → IM 里允许。',
@@ -151,6 +165,18 @@ export function install(rt) {
         quoteMissing: '引用了一条更早的消息（内容不可见）。',
         allow: '允许一次',
         reject: '拒绝',
+        typeOwn: '自己输入答案',
+        skillAsk: `${values.bot} 提议更新技能：`,
+        rulesAsk: `${values.bot} 提议修改项目规则：`,
+        skillNew: '新技能',
+        skillChange: '修改技能',
+        skillWhy: '原因',
+        approve: '批准',
+        decline: '拒绝',
+        approved: '已批准',
+        declined: '已拒绝',
+        approveFailed: `没能应用：${values.error}。卡片仍然有效，可以再批准一次或拒绝。`,
+        typePrompt: '输入你的答案后发送。',
       },
       'zh-TW': {
         requested: '已向 DS Bot 發出連線請求，請在電腦上的 DS Bot 設定 → IM 裡允許。',
@@ -177,6 +203,8 @@ export function install(rt) {
         quoteMissing: '引用了更早的一則訊息（內容不可見）。',
         allow: '允許一次',
         reject: '拒絕',
+        typeOwn: '自己輸入答案',
+        typePrompt: '輸入你的答案後傳送。',
       },
       ja: {
         requested: 'DS Bot に接続リクエストを送信しました。PC の DS Bot 設定 → IM で許可してください。',
@@ -203,6 +231,8 @@ export function install(rt) {
         quoteMissing: '以前のメッセージへの返信です（本文は取得できませんでした）。',
         allow: '1回許可',
         reject: '拒否',
+        typeOwn: '自分で回答を入力',
+        typePrompt: '回答を入力して送信してください。',
       },
       ko: {
         requested: 'DS Bot에 연결 요청을 보냈습니다. 컴퓨터의 DS Bot 설정 → IM에서 허용해 주세요.',
@@ -229,12 +259,14 @@ export function install(rt) {
         quoteMissing: '이전 메시지에 대한 답장입니다(본문을 가져올 수 없습니다).',
         allow: '한 번 허용',
         reject: '거부',
+        typeOwn: '직접 답변 입력',
+        typePrompt: '답변을 입력해 보내 주세요.',
       },
       es: {
         requested: 'Se envió una solicitud de conexión a DS Bot; permítela en Ajustes → IM en el ordenador.',
         unbound: 'Este bot de IM aún no está vinculado a un Bot; elige uno en Ajustes de DS Bot → IM.',
         unboundGroup: 'Este grupo aún no está vinculado; elige un grupo o un Bot en Ajustes de DS Bot → IM.',
-        connected: `Conectado — ya puedes hablar con ${values.target}.`,
+        connected: `Conectado: ya puedes hablar con ${values.target}.`,
         stopped: 'Detenido.',
         idle: 'No hay nada en curso.',
         backgroundRetired: '/background se ha retirado. Envía un mensaje directamente para ponerlo en cola, o usa /steer <mensaje>.',
@@ -244,10 +276,10 @@ export function install(rt) {
         greeting: `Hola, soy ${values.name}.`,
         question: `${values.bot} pregunta: `,
         approval: `${values.bot} pide aprobación: `,
-        privacyApproval: `${values.bot} necesita tu aprobación — revísala en tu ordenador o teléfono.`,
+        privacyApproval: `${values.bot} necesita tu aprobación: revísala en tu ordenador o teléfono.`,
         privacyApprovalRefused: 'Las aprobaciones de privacidad deben completarse en tu ordenador o teléfono.',
-        secretAsk: `${values.bot} necesita la clave ${values.name} — rellénala en el ordenador o en la app móvil.`,
-        viewShow: `${values.bot} compartió una tarjeta — respóndela en el ordenador o en la app móvil.`,
+        secretAsk: `${values.bot} necesita la clave ${values.name}: rellénala en el ordenador o en la app móvil.`,
+        viewShow: `${values.bot} compartió una tarjeta: respóndela en el ordenador o en la app móvil.`,
         answered: 'respondido',
         numbers: 'responde con el número',
         numbersMulti: 'responde con los números separados por espacios',
@@ -255,12 +287,14 @@ export function install(rt) {
         quoteMissing: 'Respondiendo a un mensaje anterior (su texto no está disponible).',
         allow: 'Permitir una vez',
         reject: 'Rechazar',
+        typeOwn: 'Escribir mi respuesta',
+        typePrompt: 'Escribe tu respuesta y envíala.',
       },
       fr: {
         requested: 'Une demande de connexion a été envoyée à DS Bot ; autorisez-la dans Paramètres → IM sur l’ordinateur.',
         unbound: 'Ce bot IM n’est pas encore lié à un Bot ; choisissez-en un dans Paramètres DS Bot → IM.',
         unboundGroup: 'Ce groupe n’est pas encore lié ; choisissez un groupe ou un Bot dans Paramètres DS Bot → IM.',
-        connected: `Connecté — vous pouvez maintenant parler à ${values.target}.`,
+        connected: `Connecté : vous pouvez maintenant parler à ${values.target}.`,
         stopped: 'Arrêté.',
         idle: 'Rien n’est en cours.',
         backgroundRetired: '/background a été retiré. Envoyez un message directement pour le mettre en file d’attente, ou utilisez /steer <message>.',
@@ -270,10 +304,10 @@ export function install(rt) {
         greeting: `Bonjour, je suis ${values.name}.`,
         question: `${values.bot} demande : `,
         approval: `${values.bot} demande une approbation : `,
-        privacyApproval: `${values.bot} a besoin de votre approbation — veuillez la consulter sur votre ordinateur ou votre téléphone.`,
+        privacyApproval: `${values.bot} a besoin de votre approbation: veuillez la consulter sur votre ordinateur ou votre téléphone.`,
         privacyApprovalRefused: 'Les approbations de confidentialité doivent être effectuées sur votre ordinateur ou votre téléphone.',
-        secretAsk: `${values.bot} a besoin de la clé ${values.name} — renseignez-la sur l’ordinateur ou l’application mobile.`,
-        viewShow: `${values.bot} a partagé une carte — répondez-y sur l’ordinateur ou l’application mobile.`,
+        secretAsk: `${values.bot} a besoin de la clé ${values.name} : renseignez-la sur l’ordinateur ou l’application mobile.`,
+        viewShow: `${values.bot} a partagé une carte : répondez-y sur l’ordinateur ou l’application mobile.`,
         answered: 'répondu',
         numbers: 'répondez avec le numéro',
         numbersMulti: 'répondez avec les numéros séparés par des espaces',
@@ -281,12 +315,14 @@ export function install(rt) {
         quoteMissing: 'Réponse à un message précédent (son texte n’est pas disponible).',
         allow: 'Autoriser une fois',
         reject: 'Refuser',
+        typeOwn: 'Écrire ma réponse',
+        typePrompt: 'Écrivez votre réponse et envoyez-la.',
       },
       de: {
         requested: 'Eine Verbindungsanfrage wurde an DS Bot gesendet; erlaube sie am Computer unter Einstellungen → IM.',
         unbound: 'Dieser IM-Bot ist noch keinem Bot zugewiesen; wähle einen in den DS Bot-Einstellungen → IM.',
         unboundGroup: 'Diese Gruppe ist noch nicht zugewiesen; wähle eine Gruppe oder einen Bot in den DS Bot-Einstellungen → IM.',
-        connected: `Verbunden — du kannst jetzt mit ${values.target} sprechen.`,
+        connected: `Verbunden: du kannst jetzt mit ${values.target} sprechen.`,
         stopped: 'Gestoppt.',
         idle: 'Aktuell läuft nichts.',
         backgroundRetired: '/background wurde eingestellt. Sende eine Nachricht direkt für die Warteschlange oder nutze /steer <Nachricht>.',
@@ -296,10 +332,10 @@ export function install(rt) {
         greeting: `Hallo, ich bin ${values.name}.`,
         question: `${values.bot} fragt: `,
         approval: `${values.bot} bittet um Freigabe: `,
-        privacyApproval: `${values.bot} benötigt deine Freigabe — bitte prüfe sie am Computer oder auf dem Smartphone.`,
+        privacyApproval: `${values.bot} benötigt deine Freigabe: bitte prüfe sie am Computer oder auf dem Smartphone.`,
         privacyApprovalRefused: 'Datenschutz-Freigaben müssen am Computer oder auf dem Smartphone abgeschlossen werden.',
-        secretAsk: `${values.bot} benötigt den Schlüssel ${values.name} — gib ihn am Computer oder in der Smartphone-App ein.`,
-        viewShow: `${values.bot} hat eine Karte geteilt — beantworte sie am Computer oder in der Smartphone-App.`,
+        secretAsk: `${values.bot} benötigt den Schlüssel ${values.name}: gib ihn am Computer oder in der Smartphone-App ein.`,
+        viewShow: `${values.bot} hat eine Karte geteilt: beantworte sie am Computer oder in der Smartphone-App.`,
         answered: 'beantwortet',
         numbers: 'mit der Nummer antworten',
         numbersMulti: 'mit durch Leerzeichen getrennten Nummern antworten',
@@ -307,9 +343,12 @@ export function install(rt) {
         quoteMissing: 'Antwort auf eine frühere Nachricht (ihr Text ist nicht verfügbar).',
         allow: 'Einmal erlauben',
         reject: 'Ablehnen',
+        typeOwn: 'Eigene Antwort schreiben',
+        typePrompt: 'Schreibe deine Antwort und sende sie.',
       },
     }
-    return (table[lang] ?? table.en)[key] ?? key
+    // [local] A key a locale lacks (the skill-update card strings) falls back to English.
+    return table[lang]?.[key] ?? table.en[key] ?? key
   }
 
   // ---------------------------------------------------------------- runtime file
@@ -756,13 +795,59 @@ export function install(rt) {
     }
     return adapter
   }
+  // [2026-12-03 local] A topic chat (key "<chat>#<topic>", `parent` set) with no binding
+  // of its own follows its parent chat, so a bound group's topics are not each unbound.
+  const boundTarget = (conn, chat) => {
+    if (chat === undefined) return undefined
+    if (chat.target !== undefined) return chat.target
+    const parent = chat.parent === undefined ? undefined : conn.chats?.[chat.parent]
+    if (parent?.target !== undefined) return parent.target
+    return chat.kind === 'direct' ? { botId: conn.botId } : undefined
+  }
   const targetsOf = (conn) => {
     const out = []
     for (const [chatKey, chat] of Object.entries(conn.chats ?? {})) {
-      const target = chat.target ?? (chat.kind === 'direct' ? { botId: conn.botId } : undefined)
-      out.push({ chatKey, chat, target })
+      out.push({ chatKey, chat, target: boundTarget(conn, chat) })
     }
     return out
+  }
+  // When each topic last spoke, in memory only; used to pick one topic when the chat
+  // they belong to does not itself follow the Bot.
+  const topicSeen = new Map()
+  // [2026-12-03 local] The chat on each connection that last asked each Bot, kept past
+  // turn end: a bookends reply goes out after the turn's origin is reset, and a card
+  // after ask_user ends the turn, so the live origin is gone by then.
+  const lastAsked = new Map()
+  const askedKey = (connId, botId) => `${connId}:${botId}`
+  const lastAskedOn = (conn, botId) => (botId === undefined ? undefined : lastAsked.get(askedKey(conn.id, botId)))
+  // [2026-12-03 local] A chat and its topics hear a line once, not once per topic: the
+  // topic whose turn produced it, else the chat itself, else the topic that spoke last.
+  const onePerChat = (conn, list, originKey) => {
+    const rank = ({ chatKey, chat }) => chatKey === originKey ? Infinity
+      : chat.parent === undefined ? Number.MAX_SAFE_INTEGER
+        : topicSeen.get(`${conn.id}:${chatKey}`) ?? chat.at ?? 0
+    const picked = new Map()
+    for (const entry of list) {
+      const family = entry.chat.parent ?? entry.chatKey
+      const prev = picked.get(family)
+      if (prev === undefined || rank(entry) > rank(prev)) picked.set(family, entry)
+    }
+    return list.filter(entry => picked.get(entry.chat.parent ?? entry.chatKey) === entry)
+  }
+  // [2026-11-17 local] Chats of this connection that listen to a Bot's own chat or a
+  // group. 0.3.8 dropped this for origin-only replies; Steve kept fan-out to every listener.
+  const listeners = (conn, match, originKey) => onePerChat(conn, targetsOf(conn).filter(({ chat, target }) => {
+    // [2026-11-22 local] An unpaired person's direct chat hears nothing more.
+    if (chat.kind === 'direct' && chat.owner !== undefined && !paired(conn, chat.owner)) return false
+    if (match.botId !== undefined) return target?.botId === match.botId && rt.botOf(target.botId) !== undefined
+    if (match.roomId !== undefined) return target?.roomId === match.roomId && rt.roomOf(target.roomId) !== undefined
+    return false
+  }), originKey)
+  // The chat on this connection whose message started the Session's running turn, else
+  // the chat that last asked the Bot that owns the Session.
+  const originKeyOn = (conn, sessionId) => {
+    const origin = originOf(sessionId)
+    return origin?.conn.id === conn.id ? origin.chatKey : lastAskedOn(conn, rt.chatOwners.get(sessionId))
   }
 
   // ------------------------------------------------------------ reply origin
@@ -935,7 +1020,7 @@ export function install(rt) {
   const bindingOf = (conn, chatKey) => {
     const chat = conn?.chats?.[chatKey]
     if (chat === undefined) return undefined
-    const target = chat.target ?? (chat.kind === 'direct' ? { botId: conn.botId } : undefined)
+    const target = boundTarget(conn, chat)
     if (target?.botId !== undefined) return `bot:${target.botId}`
     if (target?.roomId !== undefined) return `room:${target.roomId}`
     return undefined
@@ -1062,6 +1147,8 @@ export function install(rt) {
       bound = conn === undefined ? undefined : bindingOf(conn, chatKey)
     }
     origins.set(sessionId, { connId, chatKey, senderId, binding: bound, at: Date.now() })
+    const askedBot = rt.chatOwners.get(sessionId)
+    if (askedBot !== undefined) lastAsked.set(askedKey(connId, askedBot), chatKey)
     const claimedRoom = rt.roomOf(sessionId)
     if (claimedRoom !== undefined) roomWebRounds.delete(claimedRoom.id)
   }
@@ -1185,6 +1272,9 @@ export function install(rt) {
     if (!working) roomWebRounds.delete(room.id)
     return working
   }
+  // [2026-11-17 local] Replies and cards go to every chat following the Bot or group
+  // (listeners()), Steve's choice over origin-only replies. originOf() stays for the
+  // upstream helpers that record where a turn came from.
   /**
    * The connection and chat a Session's replies go to, or undefined when nothing may
    * leave: no origin, its connection gone, its chat gone, the user who asked no longer
@@ -1215,11 +1305,13 @@ export function install(rt) {
     if (mixed.has(roomSid)) return undefined
     return originFromSaved(card.imOrigin)
   }
-  const canAnswerCard = (sessionId, card, conn, chat) => {
-    if (!rt.groupOwners.has(sessionId) && card.imOrigin === undefined) return true
-    const origin = cardOrigin(sessionId, card)
-    return origin !== undefined && origin.conn.id === conn.id && origin.chatKey === chat.key
-  }
+  // [2026-11-22 local] Cards fan out to every listening chat (Steve's 2026-11-17 choice),
+  // so the delivery record decides: every caller has already checked with openCard()
+  // that this chat was sent the card and still points at the same Bot or group.
+  const canAnswerCard = () => true
+  // Upstream helpers fan-out no longer calls; kept so the next merge stays small.
+  void warnWithheldOrigin
+  void cardOrigin
   const rememberRequest = (requestId, conn, chatKey, senderId, roomCardOrigin, sessionId) => {
     // The binding is captured when the message arrives, not when it is admitted: a chat
     // rebound while the message waits in the queue still answers the target that asked.
@@ -1227,6 +1319,14 @@ export function install(rt) {
     // even after the answered question or view has left the state.
     requests.set(requestId, { connId: conn.id, chatKey, senderId, binding: bindingOf(conn, chatKey), at: Date.now(), ...(roomCardOrigin === undefined ? {} : { roomCardOrigin }), ...(sessionId === undefined ? {} : { sessionId }) })
     while (requests.size > REQUESTS_MAX) requests.delete(requests.keys().next().value)
+  }
+  // [2026-11-24 local] Who answered a card, for the approval gate to tell a paired
+  // delegate from the operator. senderId is the platform's stable id and is the key;
+  // the name is the one saved at pairing, a label only.
+  const answeredByOf = (conn, senderId) => {
+    const id = String(senderId ?? '')
+    const entry = (conn.paired ?? []).find(item => item.id === id)
+    return { via: conn.platform, connId: conn.id, senderId: id, ...(typeof entry?.name === 'string' && entry.name !== '' ? { senderName: entry.name } : {}) }
   }
   const restoreCardRoomOrigin = (sessionId, saved) => {
     const owner = rt.groupOwners.get(sessionId)
@@ -1257,11 +1357,14 @@ export function install(rt) {
   // unrelated foreground Web or IM turn on this Bot.
   const shouldClaimApprovalChat = (conn, chat, entry) => {
     if (entry === undefined || entry.taskId !== undefined) return false
-    const target = conn.chats?.[chat.key]?.target ?? (chat.kind === 'direct' ? { botId: conn.botId } : undefined)
+    const target = boundTarget(conn, conn.chats?.[chat.key] ?? { kind: chat.kind })
     if (target === undefined) return false
     if (target.roomId !== undefined) return entry.roomId === target.roomId
     return entry.roomId === undefined && entry.botId === target.botId
   }
+  // [local] Approval cards fan out to every listening chat (Steve kept fan-out), so upstream's
+  // origin-only lookup is kept for the merge but has no caller here.
+  // eslint-disable-next-line no-unused-vars
   const approvalOrigin = (entry) => {
     if (entry.taskId !== undefined) {
       const coordOrigin = coordImOriginOfTask(entry.taskId)
@@ -1290,7 +1393,7 @@ export function install(rt) {
     return originOf(chatOfBot(entry.botId))
   }
   const claimChat = (conn, chat, senderId) => {
-    const target = conn.chats?.[chat.key]?.target ?? (chat.kind === 'direct' ? { botId: conn.botId } : undefined)
+    const target = boundTarget(conn, conn.chats?.[chat.key] ?? { kind: chat.kind })
     const sessionId = target?.roomId !== undefined ? (rt.roomOf(target.roomId)?.sessionId ?? target.roomId) : chatOfBot(target?.botId)
     claimOrigin(sessionId, conn.id, chat.key, senderId)
   }
@@ -1492,6 +1595,9 @@ export function install(rt) {
     return liveConn
   }
   const sendReply = (origin, body, { sessionId, botId, prefix = '' } = {}) => {
+    // [2026-11-27 local] Bots write a lone zero-width space to say nothing after a card;
+    // Telegram counts it as no text and refuses it ("text must be non-empty").
+    if (typeof body !== 'string' || body.replace(/[\s\u200b-\u200f\u2060\ufeff]/g, '') === '') return
     const { conn, chatKey, chat, senderId, binding } = origin
     const where = { key: chatKey, kind: chat.kind, title: chat.title }
     const stageKey = `${conn.id}:${chatKey}`
@@ -1546,7 +1652,7 @@ export function install(rt) {
   // ----------------------------------------------------------------- inbound
   const requested = (conn, msg) => {
     if ((conn.requests ?? []).some(entry => entry.id === msg.sender.id)) return false
-    conn.requests = [...(conn.requests ?? []), { id: msg.sender.id, name: msg.sender.name, chatKey: msg.chat.key, chatKind: msg.chat.kind, at: Date.now() }]
+    conn.requests = [...(conn.requests ?? []), { id: msg.sender.id, name: msg.sender.name, chatKey: msg.chat.key, chatKind: msg.chat.kind, ...(msg.chat.parent === undefined ? {} : { chatParent: msg.chat.parent }), at: Date.now() }]
     return true
   }
 
@@ -1560,7 +1666,7 @@ export function install(rt) {
     // flight): the lookup must read `undefined` cleanly instead of throwing a
     // TypeError that poisons the caller's retry loop.
     if (chat === undefined || chat === null) return undefined
-    const target = chat.target ?? (chat.kind === 'direct' ? { botId: conn.botId } : undefined)
+    const target = boundTarget(conn, chat)
     if (target?.botId !== undefined && rt.botOf(target.botId) !== undefined) return target
     if (target?.roomId !== undefined && rt.roomOf(target.roomId) !== undefined) return target
     return undefined
@@ -1846,7 +1952,7 @@ export function install(rt) {
     rememberRequest(requestId, conn, chat.key, senderId, found.view.imOrigin, found.sessionId)
     let confirmedProof
     try {
-      await rt.answerView(found.sessionId, found.view.id, choice.action, choice.values, requestId)
+      await rt.answerView(found.sessionId, found.view.id, choice.action, choice.values, requestId, answeredByOf(conn, senderId))
       if (deterministic) {
         // A session flush that failed silently (resolved false instead of
         // throwing) must not be acked: the action stays unconsumed and the
@@ -1972,7 +2078,7 @@ export function install(rt) {
     rememberRequest(requestId, conn, chat.key, senderId, found.question.imOrigin, found.sessionId)
     let confirmedProof
     try {
-      await rt.answerQuestion(found.sessionId, found.question.id, { selected: valid }, requestId)
+      await rt.answerQuestion(found.sessionId, found.question.id, { selected: valid }, requestId, answeredByOf(conn, senderId))
       if (deterministic) {
         const verdict = await confirmActionAdmission(found.sessionId, requestId)
         if (verdict.status !== 'confirmed') throw undurableActionError()
@@ -2016,6 +2122,77 @@ export function install(rt) {
     return 'answered'
   }
   const sendCardReply = async (conn, chat, body) => sendText(conn, { key: chat.key, kind: chat.kind, title: chat.title }, body)
+  // [local] A learning proposal answered in IM goes through DS Bot's own answer path, so
+  // approving applies the skill or rule exactly as the app card does. A failed approval
+  // keeps the card open there and here.
+  const learningOpen = id => Object.values(rt.learningView?.() ?? {}).flat().some(entry => entry.id === id)
+  const answerLearningCard = async (conn, chat, cardKey, approve) => {
+    const held = openCard(conn, chat.key, cardKey)
+    if (held === undefined) return false
+    try {
+      await rt.learningEndpoint('learning-answer', { id: held.cardKey.slice(2), approve })
+    } catch (error) {
+      if (error?.code === 'bot/stale') {
+        await settleCard(conn.id, held.cardKey, text('answered'))
+        await sendCardReply(conn, chat, text('stale'))
+        await settledEdits(conn)
+        return 'stale'
+      }
+      await sendCardReply(conn, chat, text('approveFailed', { error: String(error?.message ?? error).slice(0, 200) }))
+      return 'failed'
+    }
+    await settleCard(conn.id, held.cardKey, approve ? text('approved') : text('declined'))
+    await settledEdits(conn)
+    return 'answered'
+  }
+
+  // A card whose typed-answer button was tapped, per chat: the next text there is
+  // its answer. One per chat, so a second tap replaces the first. Not persisted:
+  // after a restart the text is an ordinary message, which still closes the card.
+  const armed = new Map()
+  const armKey = (conn, chatKey) => `${conn.id}\n${chatKey}`
+  const typedButton = cardKey => ({ data: `t:${cardKey}`, label: text('typeOwn') })
+  const typeable = (conn, cardKey) => conn.platform === 'telegram' && (cardKey.startsWith('q:') || cardKey.startsWith('v:'))
+  const cardOpen = (conn, chatKey, cardKey) => openCard(conn, chatKey, cardKey) !== undefined
+    && (cardKey.startsWith('q:') ? questionById(cardKey.slice(2)) !== undefined : viewById(cardKey.slice(2)) !== undefined)
+  const armTyped = async (conn, chat, cardKey) => {
+    if (!cardOpen(conn, chat.key, cardKey)) {
+      await sendCardReply(conn, chat, text('stale'))
+      return
+    }
+    armed.set(armKey(conn, chat.key), cardKey)
+    // Only a group needs the reply box: there an unaddressed message is dropped
+    // before the armed check, and a reply to the bot counts as addressed. In a
+    // direct chat the armed map alone matches the answer, so the box is noise.
+    enqueue(conn, chat.key, { chat: { key: chat.key, kind: chat.kind, title: chat.title }, text: text('typePrompt'), forceReply: chat.kind === 'group' })
+  }
+  // The typed answer for the card this chat armed. False when that card is no
+  // longer open, so the text goes on as an ordinary message.
+  const answerTyped = async (conn, chat, cardKey, body, senderId) => {
+    if (!cardOpen(conn, chat.key, cardKey)) return false
+    let requestId
+    try {
+      if (cardKey.startsWith('q:')) {
+        const found = questionById(cardKey.slice(2))
+        // [2026-11-24 local] A typed answer is a card answer like a tapped one: it
+        // claims this chat for the reply and records who typed it.
+        requestId = `im:${conn.platform}:${randomUUID()}`
+        rememberRequest(requestId, conn, chat.key, senderId, found.question.imOrigin)
+        await rt.answerQuestion(found.sessionId, found.question.id, { selected: [], custom: body }, requestId, answeredByOf(conn, senderId))
+      } else {
+        // A view has no free-text answer; the user's own message closes it as replied.
+        const found = viewById(cardKey.slice(2))
+        await rt.sendUser({ sessionId: found.sessionId, content: [{ type: 'text', text: body }], requestId: `im:${conn.platform}:${randomUUID()}` })
+      }
+    } catch (error) {
+      if (requestId !== undefined) requests.delete(requestId)
+      if (error?.code === 'bot/stale') return false
+      throw error
+    }
+    await settleCard(conn.id, cardKey, body)
+    await settledEdits(conn)
+    return true
+  }
 
   // The chat's newest still-open card, questions and approvals together: a bare
   // number answers whatever arrived last, not always a question.
@@ -2023,7 +2200,7 @@ export function install(rt) {
     const data = runtimes.get(conn.id)?.data
     if (data === undefined) return undefined
     for (const cardKey of Object.keys(data.cards).reverse()) {
-      if (!cardKey.startsWith('q:') && !cardKey.startsWith('a:') && !cardKey.startsWith('v:')) continue
+      if (!cardKey.startsWith('q:') && !cardKey.startsWith('a:') && !cardKey.startsWith('v:') && !cardKey.startsWith('l:')) continue
       if (cardKey.startsWith('a:') && isPrivacyApprovalId(cardKey.slice(2))) continue
       const entry = openCard(conn, chatKey, cardKey)?.entry
       if (entry === undefined) continue
@@ -2127,7 +2304,7 @@ export function install(rt) {
     conn.chats ??= {}
     if (msg.chat.kind === 'group' && !msg.mentioned) return
     if (conn.chats[msg.chat.key] === undefined) {
-      conn.chats[msg.chat.key] = { kind: msg.chat.kind, title: msg.chat.title, at: Date.now() }
+      conn.chats[msg.chat.key] = { kind: msg.chat.kind, title: msg.chat.title, at: Date.now(), ...(msg.chat.parent === undefined ? {} : { parent: msg.chat.parent }) }
       await rt.save()
     } else if (typeof msg.chat.title === 'string' && msg.chat.title !== '' && conn.chats[msg.chat.key].title !== msg.chat.title) {
       // A group rename (or a first title after the chat was recorded by an older
@@ -2135,6 +2312,13 @@ export function install(rt) {
       conn.chats[msg.chat.key].title = msg.chat.title
       await rt.save()
     }
+    // [2026-11-22 local] A direct chat records whose it is, so fan-out (listeners())
+    // stops reaching it once that person is unpaired. Older chats learn it here.
+    if (msg.chat.kind === 'direct' && conn.chats[msg.chat.key].owner !== msg.sender.id) {
+      conn.chats[msg.chat.key].owner = msg.sender.id
+      await rt.save()
+    }
+    if (msg.chat.parent !== undefined) topicSeen.set(`${conn.id}:${msg.chat.key}`, Date.now())
     const raw = String(msg.text ?? '')
     const body = raw.trim()
     const chat = conn.chats[msg.chat.key]
@@ -2160,6 +2344,14 @@ export function install(rt) {
     const releaseInboundSeen = () => {
       if (inboundKey !== '') seenInboundIds.delete(inboundKey)
     }
+    // [2026-11-27 local] The duplicate check reads from disk only this chat's current target and its
+    // recorded former bindings (`chat.pastTargets`, and `conn.pastBotIds` for direct chats), never
+    // every Bot's log: a slow or corrupt unrelated Bot jammed Telegram for every chat, because the
+    // adapter handles one update at a time. A corrupt former binding still fails closed.
+    const formerRefs = () => [
+      ...(Array.isArray(chat?.pastTargets) ? chat.pastTargets : []),
+      ...(msg.chat.kind === 'direct' && Array.isArray(conn.pastBotIds) ? conn.pastBotIds : []),
+    ]
     const checkPriorImAdmission = async () => {
       if (inboundKey === '' || typeof rt.findAdmittedForSend !== 'function') return false
       const targetRef = target?.botId ?? target?.roomId
@@ -2325,6 +2517,12 @@ export function install(rt) {
         effectiveBody = steerText
         if (target.botId !== undefined) promptMode = 'steer'
       }
+      // [local] A card whose typed-answer button was tapped takes this text as its answer.
+      const armedCard = armed.get(armKey(conn, msg.chat.key))
+      if (armedCard !== undefined && body !== '') {
+        armed.delete(armKey(conn, msg.chat.key))
+        if (await answerTyped(conn, msg.chat, armedCard, body, msg.sender.id)) { await persistInboundSeen(); return }
+      }
       if (NUMBERS.test(body)) {
         const picked = body.trim().split(/\s+/).map(Number)
         const held = newestOpenCard(conn, msg.chat.key)
@@ -2360,6 +2558,10 @@ export function install(rt) {
             const answered = await answerViewCard(conn, msg.chat, held.cardKey, picked[0] - 1, msg.sender.id, typedActionId, accountPin, vProof)
             if (answered !== false) { assertDurableProof(vProof.proof); await persistInboundSeen(); return }
           }
+        } else if (held !== undefined && held.cardKey.startsWith('l:')
+          && picked.length === 1 && (picked[0] === 1 || picked[0] === 2) && learningOpen(held.cardKey.slice(2))) {
+          const answered = await answerLearningCard(conn, msg.chat, held.cardKey, picked[0] === 1)
+          if (answered !== false) { await persistInboundSeen(); return }
         } else if (held !== undefined && held.cardKey.startsWith('a:')
           && picked.length === 1 && (picked[0] === 1 || picked[0] === 2)) {
           const entry = rt.approvalsView().find(item => `a:${item.id}` === held.cardKey)
@@ -2408,7 +2610,12 @@ export function install(rt) {
         // commands above are read from the reply alone.
         const quoted = msg.quote === undefined ? undefined : await quotedText(conn, msg.chat.key, msg.quote)
         const said = quoted === undefined ? effectiveBody : composeQuoted(effectiveBody, quoted)
-        if (said !== '') content.push({ type: 'text', text: said })
+        // [2026-12-03 local] Every topic of a chat talks to the same Bot conversation;
+        // the tag tells the Bot which topic (which job) a message belongs to. Commands
+        // above were read before it was added.
+        const topicTag = msg.chat.thread === undefined ? ''
+          : `[${conn.platform === 'telegram' ? 'Telegram topic' : 'Topic'}: ${msg.chat.thread.name}]`
+        if (said !== '') content.push({ type: 'text', text: topicTag === '' ? said : `${topicTag}\n${said}` })
         for (const image of msg.images ?? []) content.push({ type: 'image', mediaType: image.mediaType, data: image.data })
         const env = await envFor(conn)
         for (const file of msg.files ?? []) {
@@ -2423,13 +2630,16 @@ export function install(rt) {
           releaseInboundSeen()
           return
         }
+        if (said === '' && topicTag !== '') content.unshift({ type: 'text', text: topicTag })
         requestId = inboundKey !== ''
           ? `im:${conn.platform}:${inboundKey}`
           : `im:${conn.platform}:${randomUUID()}`
         // The turn this starts belongs to this chat: its replies go back here and nowhere else.
         if (conn.platform === 'weixin') await rememberWeixinRequest(conn, requestId, msg.chat.key, msg.sender.id)
         else rememberRequest(requestId, conn, msg.chat.key, msg.sender.id)
-        const delivered = await rt.sendUser({ sessionId, content, requestId, mode: promptMode })
+        // A failed delivery is rethrown: the adapter re-polls the same update until it lands (0.4.9).
+        // [2026-11-27 local] admissionRefs keeps the duplicate check to this chat's own targets.
+        const delivered = await rt.sendUser({ sessionId, content, requestId, mode: promptMode, admissionRefs: formerRefs() })
         // Persist `conn.seenInbound` ONLY after the exact receiving DSH Session confirms
         // flush() === true (or a cold on-disk session already holds `requestId`), never by
         // resolving the logical Bot/room id whose foreground may have moved since prompt admission.
@@ -2509,6 +2719,10 @@ export function install(rt) {
     if (!paired(conn, action.sender.id)) return
     const data = String(action.data ?? '')
     const chat = { key: action.chat.key, kind: action.chat.kind, title: action.chat.title }
+    if (data.startsWith('t:') && data.length > 4) {
+      await armTyped(conn, chat, data.slice(2))
+      return
+    }
     // Button data is `<kind>:<id>:<choice>`; the id is everything between the
     // first and the last colon, so an id with a colon in it still parses.
     const cut = data.lastIndexOf(':')
@@ -2542,6 +2756,13 @@ export function install(rt) {
       }
       return
     }
+    if (data.startsWith('l:') && cut > 2) {
+      if (choice === 'yes' || choice === 'no') {
+        const answered = await answerLearningCard(conn, chat, cardKey, choice === 'yes')
+        if (answered === false) await sendCardReply(conn, chat, text('stale'))
+      }
+      return
+    }
     if (data.startsWith('a:') && cut > 2) {
       if (choice === 'allow' || choice === 'reject') {
         const entry = rt.approvalsView?.().find(item => `a:${item.id}` === cardKey)
@@ -2560,20 +2781,44 @@ export function install(rt) {
   // ------------------------------------------------------------------ cards
   const cardText = {
     question: (bot, question) => {
-      const options = (question.options ?? []).map((option, index) => `${index + 1}. ${option.label}${option.description ? ` — ${option.description}` : ''}`).join('\n')
+      const options = (question.options ?? []).map((option, index) => `${index + 1}. ${option.label}${option.description ? ` - ${option.description}` : ''}`).join('\n')
       const hint = question.multiSelect === true ? text('numbersMulti') : text('numbers')
       return `${text('question', { bot })}${question.question}${question.detail ? `\n${question.detail}` : ''}\n${options}\n(${hint})`
     },
+    view: (bot, title, choice) => {
+      const options = choice.options.map((option, index) => `${index + 1}. ${option.label}${option.description ? ` - ${option.description}` : ''}`).join('\n')
+      const detail = choice.texts.join('\n')
+      return `${text('question', { bot })}${title ?? ''}${detail !== '' ? `\n${detail}` : ''}\n${options}\n(${text('numbers')})`
+    },
     approval: (bot, entry) => (isPrivacyApprovalEntry(entry)
       ? text('privacyApproval', { bot })
-      : `${text('approval', { bot })}${entry.tool}${entry.reason ? ` — ${entry.reason}` : ''}${entry.detail?.text ? `\n${entry.detail.text}` : ''}${entry.detail?.code ? `\n${entry.detail.code}` : ''}`),
+      : `${text('approval', { bot })}${entry.tool}${entry.reason ? `: ${entry.reason}` : ''}${entry.detail?.text ? `\n${entry.detail.text}` : ''}${entry.detail?.code ? `\n${entry.detail.code}` : ''}`),
+    // [local] A learning proposal: a new or changed skill, or an edit to a folder's AGENTS.md.
+    learning: (bot, proposal) => {
+      const why = proposal.why ? `\n${text('skillWhy')}: ${proposal.why}` : ''
+      const choices = `\n1. ${text('approve')}\n2. ${text('decline')}\n(${text('numbers')})`
+      if (proposal.kind === 'agents') {
+        const edits = (proposal.edits ?? []).map(edit => `- ${edit.op}: ${String(edit.text ?? '').split('\n')[0].slice(0, 200)}`).join('\n')
+        return `${text('rulesAsk', { bot })}${proposal.folder ?? ''}${edits !== '' ? `\n${edits}` : ''}${why}${choices}`
+      }
+      const what = text(proposal.action === 'update' ? 'skillChange' : 'skillNew')
+      return `${text('skillAsk', { bot })}${what} "${proposal.name}"${proposal.description ? `\n${proposal.description}` : ''}${why}${choices}`
+    },
   }
   const cardButtons = {
     question: (question) => (question.multiSelect === true ? undefined : (question.options ?? []).map((option, index) => ({ data: `q:${question.id}:${index}`, label: option.label }))),
+    view: (id, choice) => choice.options.map((option, index) => ({ data: `v:${id}:${index}`, label: option.label })),
     approval: (id) => [{ data: `a:${id}:allow`, label: text('allow') }, { data: `a:${id}:reject`, label: text('reject') }],
+    learning: (id) => [{ data: `l:${id}:yes`, label: text('approve') }, { data: `l:${id}:no`, label: text('decline') }],
   }
 
-  const sendCard = async (conn, cardKey, targets, body, buttons, numbered = false, tokenView) => {
+  // [2026-11-17 local] Cards keep the local layout and typed-answer button, on top of
+  // the reserve-then-enqueue send so concurrent diffs cannot double-send.
+  const sendCard = async (conn, cardKey, targets, written, given, numbered = false, tokenView) => {
+    // Every card is laid out here, whichever Bot wrote it.
+    const body = cardLayout(written)
+    // Every typeable card gets the typed-answer button here, so no caller can leave it out.
+    const buttons = typeable(conn, cardKey) ? [...(given ?? []), typedButton(cardKey)] : given
     const data = await dataOf(conn.id)
     if (!runners.has(conn.id)) return
     const entries = data.cards[cardKey] = (data.cards[cardKey] ?? []).filter(entry => entry.binding !== undefined && (tokenView === undefined || entry.code !== undefined))
@@ -2609,8 +2854,8 @@ export function install(rt) {
     for (const { chatKey, chat } of pending) {
       if (tokenView !== undefined) {
         const found = viewById(cardKey.slice(2))
-        const origin = found === undefined ? undefined : cardOrigin(found.sessionId, found.view)
-        if (origin?.conn.id !== conn.id || origin.chatKey !== chatKey || openCard(conn, chatKey, cardKey) === undefined) {
+        // [2026-11-22 local] Fan-out: any chat the form card was reserved for may get it.
+        if (found === undefined || openCard(conn, chatKey, cardKey) === undefined) {
           await unmarkCard(conn.id, cardKey, chatKey)
           continue
         }
@@ -2627,6 +2872,18 @@ export function install(rt) {
     }
   }
 
+  // [2026-11-28 local] A card from a Bot that no IM chat follows goes to the chats of the
+  // first Main Bot that has one, so it is not seen only in the app. The card text names
+  // the asking Bot, and a tap there answers that Bot's card. Groups keep their own chats.
+  const heardAnywhere = match => Object.values(connections()).some(conn => runners.has(conn.id) && listeners(conn, match).length > 0)
+  const fallbackBotId = () => (state.mainBotIds ?? []).find(id => rt.botOf(id) !== undefined && heardAnywhere({ botId: id }))
+  const botCardTargets = (conn, botId) => {
+    const own = listeners(conn, { botId }, lastAskedOn(conn, botId))
+    if (own.length > 0 || heardAnywhere({ botId })) return own
+    const main = fallbackBotId()
+    return main === undefined || main === botId ? own : listeners(conn, { botId: main })
+  }
+
   const dispatchCards = async () => {
     if (rt.readOnly() !== undefined) return
     for (const conn of Object.values(connections())) {
@@ -2640,13 +2897,14 @@ export function install(rt) {
         const botId = owner?.botId ?? rt.chatOwners.get(sessionId) ?? rt.pastOwners.get(sessionId)?.botId
         const bot = rt.botOf(botId)
         if (bot === undefined) continue
-        // A card follows its own turn: only the chat that asked for it gets one.
-        const origin = cardOrigin(sessionId, question)
-        if (origin === undefined || origin.conn.id !== conn.id) continue
+        // [2026-11-17 local] Every chat following the Bot (or the group that owns this
+        // Session) gets the card, Steve's choice over origin-only cards.
         sentQuestions.add(question.id)
         withheldQuestions.delete(question.id)
         const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.question(question) : undefined
-        await sendCard(conn, cardKey, [{ chatKey: origin.chatKey, chat: origin.chat }], cardText.question(bot.name, question), buttons, true)
+        flushHeld(botId)
+        const targets = owner !== undefined ? listeners(conn, { roomId: owner.roomId }) : botCardTargets(conn, botId)
+        await sendCard(conn, cardKey, targets, cardText.question(bot.name, question), buttons, true)
       }
       // Approvals: one card per open approval id, resent to chats whose earlier send dropped.
       // Privacy approvals send a content-free notice (like secret requests), never exposing
@@ -2655,9 +2913,8 @@ export function install(rt) {
       const openApprovals = (rt.approvalsView?.() ?? []).map(entry => ({ entry, privacy: isPrivacyApprovalEntry(entry) }))
       for (const { entry, privacy } of openApprovals) {
         const bot = rt.botOf(entry.botId)
-        const origin = approvalOrigin(entry)
-        if (origin === undefined || origin.conn.id !== conn.id) continue
-        const targets = [{ chatKey: origin.chatKey, chat: origin.chat }]
+        // [2026-11-17 local] Every chat following the Bot or group (see questions above).
+        const targets = entry.roomId !== undefined ? listeners(conn, { roomId: entry.roomId }) : botCardTargets(conn, entry.botId)
         if (privacy || isPrivacyApprovalEntry(entry)) {
           await sendCard(conn, `p:${entry.id}`, targets, text('privacyApproval', { bot: bot?.name ?? '?' }))
           continue
@@ -2666,16 +2923,15 @@ export function install(rt) {
         const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.approval(entry.id) : undefined
         await sendCard(conn, cardKey, targets, cardText.approval(bot?.name ?? '?', entry), buttons, true)
       }
-      // Secret requests: text only — the key is typed on the computer or phone.
+      // Secret requests: text only: the key is typed on the computer or phone.
       for (const [botId, list] of Object.entries(state.secretRequests ?? {})) {
         const bot = rt.botOf(botId)
         if (bot === undefined) continue
         for (const request of list) {
           const cardKey = `s:${request.id}`
           if (request.status !== 'pending' || request.roomId !== undefined) continue
-          const origin = originOf(chatOfBot(botId))
-          if (origin === undefined || origin.conn.id !== conn.id) continue
-          await sendCard(conn, cardKey, [{ chatKey: origin.chatKey, chat: origin.chat }], text('secretAsk', { bot: bot.name, name: request.name }))
+          flushHeld(botId)
+          await sendCard(conn, cardKey, listeners(conn, { botId }), text('secretAsk', { bot: bot.name, name: request.name }))
         }
       }
       // Simple views use buttons or numbers; forms use an explicit delivery code.
@@ -2685,15 +2941,44 @@ export function install(rt) {
         const botId = owner?.botId ?? rt.chatOwners.get(sessionId)
         const bot = rt.botOf(botId)
         if (bot === undefined) continue
-        const origin = cardOrigin(sessionId, view)
-        if (origin === undefined || origin.conn.id !== conn.id) continue
-        const form = viewCardText({ title: view.title, view: view.view })
+        // [2026-11-17 local] Steve's choice: a view card reaches every chat following the
+        // Bot (or the group that owns this Session), not only the chat that started the turn.
+        const targets = owner !== undefined ? listeners(conn, { roomId: owner.roomId }) : botCardTargets(conn, botId)
+        flushHeld(botId)
+        // [2026-12-09 local] The card says the whole question and each option's description,
+        // not the one-line history summary. An issue draft keeps its short summary.
+        const form = view.issueDraft === undefined
+          ? viewImText({ title: view.title, view: view.view }, { controls: false })
+          : viewCardText({ title: view.title, view: view.view })
         const choices = view.issueDraft === undefined ? imViewChoices(view.view) : []
-        const picks = choices.length === 0 ? '' : `\n${choices.map((choice, index) => `${index + 1}. ${choice.label}`).join('\n')}\n(${text('numbers')})`
+        const described = optionDescriptions(view.view)
+        // A card answered by code lists its options in the reply lines by label only, so
+        // the descriptions the app shows go with the body, once.
+        const picks = choices.length === 0
+          ? (view.issueDraft === undefined && described.size > 0 ? `\n${[...described].map(([label, about]) => `- ${label}: ${about}`).join('\n')}` : '')
+          : `\n${choices.map((choice, index) => `${index + 1}. ${choice.label}${described.has(choice.label) ? ` - ${described.get(choice.label)}` : ''}`).join('\n')}\n(${text('numbers')})`
         const buttons = imPlatform(conn.platform)?.buttons === true && choices.length > 0
           ? choices.map((choice, index) => ({ data: `v:${view.id}:${index}`, label: choice.label })) : undefined
-        await sendCard(conn, cardKey, [{ chatKey: origin.chatKey, chat: origin.chat }], `${text('viewShow', { bot: bot.name })}${form !== '' ? `\n${form}` : view.title ? `\n${view.title}` : ''}${picks}`, buttons, choices.length > 0,
+        await sendCard(conn, cardKey, targets, `${text('viewShow', { bot: bot.name })}${form !== '' ? `\n${form}` : view.title ? `\n${view.title}` : ''}${picks}`, buttons, choices.length > 0,
           view.issueDraft === undefined && choices.length === 0 ? view.view : undefined)
+      }
+      // [local] Learning proposals (skill updates, project-rule edits): every chat following
+      // the Bot gets one card. Only proposals made after this connection first saw the
+      // feature are sent; older ones stay in the app (`learningSince`, kept with the runtime).
+      const runtime = (await dataOf(conn.id)).runtime
+      if (typeof runtime.learningSince !== 'number') {
+        runtime.learningSince = Date.now()
+        scheduleWrite(conn.id)
+      }
+      for (const [botId, list] of Object.entries(rt.learningView?.() ?? {})) {
+        const bot = rt.botOf(botId)
+        if (bot === undefined) continue
+        for (const proposal of list) {
+          if (!(Number(proposal.at) >= runtime.learningSince)) continue
+          const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.learning(proposal.id) : undefined
+          flushHeld(botId)
+          await sendCard(conn, `l:${proposal.id}`, botCardTargets(conn, botId), cardText.learning(bot.name, proposal), buttons, true)
+        }
       }
     }
   }
@@ -2717,7 +3002,7 @@ export function install(rt) {
         const chat = conn.chats?.[entry.chatKey]
         if (chat === undefined) continue
         entry.edited = true
-        const body = !legacyPrivacy && entry.text !== undefined ? `${entry.text}\n— ${entry.answer}` : `(${text('answered')})`
+        const body = !legacyPrivacy && entry.text !== undefined ? `${entry.text}\n- ${entry.answer}` : `(${text('answered')})`
         // The platform sent the card as its own final chunk; tell the adapter how much of
         // `body` was already on screen so an edit rewrites that chunk instead of the head
         // of the card.
@@ -2740,7 +3025,8 @@ export function install(rt) {
         : cardKey.startsWith('a:') ? openApprovals.some(({ entry, privacy }) => `a:${entry.id}` === cardKey && !privacy)
           : cardKey.startsWith('p:') ? openApprovals.some(({ entry, privacy }) => `p:${entry.id}` === cardKey && privacy)
             : cardKey.startsWith('s:') ? openSecret.has(cardKey)
-              : cardKey.startsWith('v:') ? openViews.has(cardKey) : false
+              : cardKey.startsWith('v:') ? openViews.has(cardKey)
+                : cardKey.startsWith('l:') ? learningOpen(cardKey.slice(2)) : false
       for (const [cardKey, entries] of Object.entries(data.cards)) {
         for (const entry of entries) {
           if (isLegacyPrivacyCard(cardKey) && entry.text !== undefined) {
@@ -3971,7 +4257,7 @@ export function install(rt) {
       if (body.allow === true) {
         conn.paired = [...(conn.paired ?? []), { id: request.id, name: request.name, at: Date.now() }]
         conn.chats ??= {}
-        conn.chats[request.chatKey] ??= { kind: request.chatKind, title: request.name, at: Date.now() }
+        conn.chats[request.chatKey] ??= { kind: request.chatKind, title: request.name, at: Date.now(), ...(request.chatParent === undefined ? {} : { parent: request.chatParent }) }
         await rt.save()
         const chat = conn.chats[request.chatKey]
         const target = resolveTarget(conn, chat)
@@ -4123,7 +4409,7 @@ export function install(rt) {
       const login = await adapter.loginWait(String(body.loginId ?? ''), env)
       if (login.status !== 'done') return { status: login.status }
       // Confirmed: create the connection with the platform credentials the
-      // login returned, paired with the scanning owner — no review needed.
+      // login returned, paired with the scanning owner; no review needed.
       const conn = {
         id: `im_${randomBytes(4).toString('hex')}`,
         platform: platform.id,
@@ -4360,7 +4646,65 @@ export function install(rt) {
   }
 
   // ----------------------------------------------------------------- outbound
+  // How much turn text a connection mirrors. Only a platform that declares the
+  // `notify` field filters; every other platform keeps sending everything.
+  const notifyOf = (conn) => {
+    const field = imPlatform(conn.platform)?.fields.find(entry => entry.key === 'notify')
+    if (field === undefined) return 'all'
+    return field.options.some(([id]) => id === conn.settings?.notify) ? conn.settings.notify : field.options[0][0]
+  }
+  // [2026-11-22 local] Each listening chat goes through sendReply(), 0.3.10's reply
+  // path, so workspace images in a reply still reach every chat that follows the Bot.
+  const mirror = (botId, body, wants, sessionId) => {
+    for (const conn of Object.values(connections())) {
+      if (!runners.has(conn.id) || !wants(notifyOf(conn))) continue
+      for (const { chatKey, chat } of listeners(conn, { botId }, originKeyOn(conn, sessionId))) sendReply({ conn, chatKey, chat, binding: bindingOf(conn, chatKey) }, body, { sessionId, botId })
+    }
+  }
+  // Per Session, the running turn's first and last text block, sent at turn/end to
+  // `bookends` connections. Held in memory only and dropped at the next turn/start,
+  // so a turn that never ended cannot carry its text into the next one.
+  const bookends = new Map()
+  const sendHeld = held => {
+    for (const body of held.last === undefined ? [held.first] : [held.first, held.last]) mirror(held.botId, body, mode => mode === 'bookends', held.sessionId)
+  }
+  // A card must never overtake the text its Bot wrote before it, so that Bot's held
+  // text goes out first; the rest of the turn is held afresh until turn/end.
+  const flushHeld = (botId) => {
+    for (const [sessionId, held] of bookends) {
+      if (held.botId !== botId) continue
+      bookends.delete(sessionId)
+      sendHeld(held)
+    }
+  }
+  // Per Session, who the running turn is for: 'user' once the user's own message is in
+  // it, 'peer' when it was started by another Bot or a scheduled task. Only the user's
+  // turns mirror their text, whatever its length; cards still go out. Cleared at both
+  // turn edges, so a peer turn that never ended cannot silence the user's next one.
+  const turnFor = new Map()
+  // [2026-11-22 local] A Bot's own background task reporting back (bot-tasks.js) is
+  // the user's work finishing, so its turn mirrors like the user's, as 0.3.10 does by
+  // restoring the task's IM origin.
+  const fromUser = source => source?.kind === 'user' || source?.kind === REPLY_KIND
+    || (typeof source?.rpcId === 'string' && source.rpcId.startsWith('im:'))
+    || (source?.kind === SOURCE_KIND && source.role === 'task-report')
+  // A part switch that goes on with a stopped turn carries the Bot relay that started
+  // it (parts.js handoffSource and its failed-switch note); a bare `handoff` resume or
+  // `resume` note means no Bot did, so it decides nothing. A restart's `resume` note
+  // (`resumed`) cannot tell, and counts as a peer's.
+  const continues = source => (source.role === 'handoff' && source.resume === true)
+    || (source.role === 'resume' && source.resumed !== true)
+  const fromPeer = source => source?.kind === 'schedule'
+    || (source?.kind === SOURCE_KIND && !continues(source))
   ctx.on('session/event', (session, event) => {
+    if (event.type === 'turn/start') turnFor.delete(session.id)
+    if (event.type === 'user/message') {
+      const source = event.data?.source
+      if (fromUser(source)) turnFor.set(session.id, 'user')
+      else if (fromPeer(source) && !turnFor.has(session.id)) turnFor.set(session.id, 'peer')
+    }
+    const peerTurn = turnFor.get(session.id) === 'peer'
+    if (event.type === 'turn/end') turnFor.delete(session.id)
     if (event.type === 'turn/start') {
       turnWork.set(session.id, { turn: event.data?.turn, jobs: new Map(), children: new Map() })
       nonImTurn.delete(session.id)
@@ -4463,6 +4807,11 @@ export function install(rt) {
             : (rt.imReplyOrigin?.(source.replyTo) ?? normalizeCoordImOrigin(imOrigin))
           const owner = rt.groupOwners.get(session.id)
           restoreSavedOrigin(session.id, saved, { roomId: owner?.roomId, requireBinding: true, dropWhenUnsaved: true })
+          // [2026-12-12 local] A teammate's answer to work Steve asked for from Telegram
+          // starts a new turn that counted as Bot-to-Bot, so the manager's reply stayed on
+          // the PC (Sales Overlord on LinkedIn, CFO on Amex). Once that answer has been
+          // routed back to Steve's chat, the turn is his and its text goes to him.
+          if (origins.has(session.id) && !mixed.has(session.id) && !nonImTurn.has(session.id)) turnFor.set(session.id, 'user')
         } else if (typeof rpcId === 'string' && rpcId.startsWith('im:')) {
           admitImRpc(session.id, rpcId, savedRequest, event.seq)
         } else {
@@ -4550,86 +4899,47 @@ export function install(rt) {
       // A group's own chat has no Bot of its own (onRoomLine handles it), and a background
       // task reports back through its foreground chat rather than streaming raw lines to IM.
       imVia.delete(session.id)
+      bookends.delete(session.id)
       return
     }
-    const origin = originOf(session.id)
-    const liveEntry = rt.live?.get(session.id)
-    const liveInfo = liveEntry?.info
-    // The audience filter is a QQ-only quota adaptation: bots messaging each
-    // other stay off the limited passive-reply budget. Other platforms keep
-    // their exact source-kind classification and rendering behavior.
-    const qqOrigin = origin?.conn?.platform === 'qq'
-    const silentBotTurn = liveEntry?.userInput !== true && (qqOrigin
-      ? liveInfo?.kind === SOURCE_KIND && liveInfo.audience !== 'user'
-      : liveInfo?.kind === SOURCE_KIND)
-    const displayItems = rt.displayItems(session.id, [event])
-    const outboundItems = qqOrigin ? [] : displayItems
-    if (qqOrigin) {
-      // QQ passive replies have a hard per-inbound-message quota. One assistant
-      // event can carry many progress text blocks; send consecutive blocks as one
-      // reply so the final answer is not pushed past that quota.
-      const botTriggered = silentBotTurn
-      let pendingText = ''
-      const flushText = () => {
-        if (pendingText !== '') outboundItems.push({ kind: 'bot', text: pendingText })
-        pendingText = ''
-      }
-      // One assistant event blocks are separate chunks of Markdown; coalescing
-      // must not let an unclosed code fence in the first block swallow the next
-      // block (image and file links in it are extracted before rendering). When
-      // the pending text ends inside a fence, close that fence at the join.
-      const unclosedFence = (markdown) => {
-        let open
-        for (const line of markdown.split('\n')) {
-          const fence = /^ {0,3}(`{3,}|~{3,})/.exec(line)
-          if (fence === null) continue
-          if (open === undefined) open = fence[1][0].repeat(fence[1].length)
-          else if (fence[1][0] === open[0] && fence[1].length >= open.length) open = undefined
-        }
-        return open
-      }
-      const appendText = (text) => {
-        if (pendingText === '') {
-          pendingText = text
-          return
-        }
-        const fence = unclosedFence(pendingText)
-        pendingText = fence === undefined
-          ? `${pendingText}\n\n${text}`
-          : `${pendingText}\n${fence}\n\n${text}`
-      }
-      for (const item of displayItems) {
-        if (item.kind === 'bot') {
-          if (!shouldHideSilentText(item.text, botTriggered)) appendText(item.text)
-        } else {
-          flushText()
-          outboundItems.push(item)
-        }
-      }
-      flushText()
-    }
-    for (const item of outboundItems) {
-      if (item.kind !== 'bot' && (item.kind !== 'view' || item.pending === true)) continue
-      if (origin === undefined) {
-        warnWithheldOrigin(session.id, event.data?.turn ?? turnWork.get(session.id)?.turn)
+    if (event.type === 'turn/start') bookends.delete(session.id)
+    for (const item of rt.displayItems(session.id, [event])) {
+      if (item.kind === 'view' && item.pending === true) continue
+      if (item.kind === 'view') {
+        flushHeld(botId)
+        // [2026-12-09 local] The whole view, not the one-line history summary. Who hears it
+        // is unchanged: every turn, every setting, as before.
+        mirror(botId, viewImText({ title: item.title, view: item.view }) || (item.title ?? ''), () => true, session.id)
         continue
       }
-      const body = item.kind === 'bot' ? item.text : viewCardText({ title: item.title, view: item.view }) || (item.title ?? '')
-      if (item.kind === 'bot' && shouldHideSilentText(body, silentBotTurn)) continue
-      sendReply(origin, body, { sessionId: session.id, botId })
+      if (item.kind !== 'bot' || peerTurn) continue
+      // A Bot's [PASS] answer to another Bot's report says nothing to the user (0.4.x).
+      const liveEntry = rt.live?.get(session.id)
+      if (shouldHideSilentText(item.text, liveEntry?.userInput !== true && liveEntry?.info?.kind === SOURCE_KIND)) continue
+      mirror(botId, item.text, mode => mode === 'all', session.id)
+      const held = bookends.get(session.id)
+      if (held === undefined) bookends.set(session.id, { botId, sessionId: session.id, first: item.text })
+      else held.last = item.text
+    }
+    if (event.type === 'turn/end') {
+      const held = bookends.get(session.id)
+      bookends.delete(session.id)
+      if (held !== undefined) sendHeld(held)
     }
   })
 
   rt.onRoomLine((room, line) => {
     if (line.questionId !== undefined || line.viewId !== undefined) return
     if (line.botId === undefined || line.kind !== undefined || typeof line.text !== 'string' || line.text.trim() === '') return
+    // [2026-11-17 local] A group line reaches every chat following the group.
+    // [2026-11-22 local] Sent through sendReply() so a member's workspace images go too.
     const roomSessionId = room.sessionId ?? room.id
-    const origin = originOf(roomSessionId)
-    if (origin === undefined) {
-      warnWithheldOrigin(roomSessionId, turnWork.get(roomSessionId)?.turn)
-      return
+    for (const conn of Object.values(connections())) {
+      if (!runners.has(conn.id)) continue
+      for (const { chatKey, chat } of listeners(conn, { roomId: room.id }, originKeyOn(conn, roomSessionId))) {
+        sendReply({ conn, chatKey, chat, binding: bindingOf(conn, chatKey) }, line.text, { sessionId: roomSessionId, botId: line.botId, prefix: `**${line.who}**: ` })
+      }
     }
-    sendReply(origin, line.text, { sessionId: roomSessionId, botId: line.botId, prefix: `**${line.who}**: ` })
   })
 
   rt.onApproval((kind, data) => {
@@ -4638,16 +4948,20 @@ export function install(rt) {
       // Snapshot privacy synchronously while the approval is live in `pending` so a fast
       // settlement cannot flip `isPrivacyApproval` before the async send task runs.
       const privacy = isPrivacyApprovalEntry(data)
+      if (data.roomId === undefined) flushHeld(data.botId)
       void trackOutbound((async () => {
-        const origin = approvalOrigin(data)
-        if (origin === undefined) return
-        const bot = rt.botOf(data.botId)
-        if (privacy || isPrivacyApprovalEntry(data)) {
-          await sendCard(origin.conn, `p:${data.id}`, [{ chatKey: origin.chatKey, chat: origin.chat }], text('privacyApproval', { bot: bot?.name ?? '?' }))
-          return
+        // [2026-11-17 local] Every chat following the Bot or group gets the approval card.
+        for (const conn of Object.values(connections())) {
+          if (!runners.has(conn.id)) continue
+          const bot = rt.botOf(data.botId)
+          const targets = data.roomId !== undefined ? listeners(conn, { roomId: data.roomId }) : listeners(conn, { botId: data.botId })
+          if (privacy || isPrivacyApprovalEntry(data)) {
+            await sendCard(conn, `p:${data.id}`, targets, text('privacyApproval', { bot: bot?.name ?? '?' }))
+            continue
+          }
+          const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.approval(data.id) : undefined
+          await sendCard(conn, `a:${data.id}`, targets, cardText.approval(bot?.name ?? '?', data), buttons, true)
         }
-        const buttons = imPlatform(origin.conn.platform)?.buttons === true ? cardButtons.approval(data.id) : undefined
-        await sendCard(origin.conn, `a:${data.id}`, [{ chatKey: origin.chatKey, chat: origin.chat }], cardText.approval(bot?.name ?? '?', data), buttons, true)
       })().catch(error => rt.warn('ds-bot: im approval card failed: %s', error)))
       return
     }
@@ -4660,6 +4974,14 @@ export function install(rt) {
       }
     })().catch(() => {}))
   })
+
+  // [local] Learning proposals live in their own file: a new or answered one changes the
+  // inbox, not the saved state, so that change dispatches and settles cards as well.
+  const offInbox = rt.onInboxChanged?.(() => {
+    if (stopped) return
+    void trackOutbound(diffCards().then(settleGone).catch(() => {}))
+  })
+  ctx.effect(() => () => offInbox?.(), 'ds-bot: im learning cards')
 
   rt.onSaved(() => {
     if (stopped) return

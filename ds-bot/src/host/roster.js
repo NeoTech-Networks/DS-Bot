@@ -9,6 +9,7 @@ import { ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO
 import { currentColor, isColor, normalize, unquote } from './text.js'
 import { comparePinOrder, reorderIdList } from '../shared/conversation-order.js'
 import { nameProblem } from '../shared/mentions.js'
+import { ensurePlanOff } from './card-gate.js'
 
 const BROWSER_GRANT_KINDS = new Set(['post', 'upload', 'download', 'delete', '*'])
 export const API_ACTOR = Symbol('external API')
@@ -516,6 +517,8 @@ export function install(rt) {
       await (rt.withSessionLease ?? ((_id, fn) => fn()))(sessionId, async () => {
         const agent = await rt.resolveAgent(sessionId)
         await ctx.sessionTitle.rename(agent.session, title)
+        // DSH's presets pin plan mode on for every new Session; a Bot's starts off (card-gate.js).
+        ensurePlanOff(rt, agent, 'new-session', { fresh: true })
       })
     } catch (error) {
       // The Session is already on disk, but this create never returns its id, so the

@@ -16,6 +16,7 @@ import {
   sectionFoldWrites,
   startComputerBridge,
 } from './team-core/index.js'
+import { ownedSessionIds, publishOwnedSessions } from './sources.js'
 import { themeCss, shellTokens, surfaceColors, registry, registerShape, registerTheme, allThemes, themesOf, layoutOf, effectsOf, widthOf, flatWidthOf } from './themes.js'
 import { appearanceCss, backgroundShown, disposePictureCache, effectiveBackground, onSafeAppearance, pictureUrl, safeAppearance, setPinnedPicture, userCss, watchSafeAppearance } from './appearance.js'
 import { dshAppearanceCss } from './appearance-dsh.js'
@@ -171,6 +172,18 @@ export function apply(ctx) {
     frame,
     questionDrafts,
   } = store
+  // local: sidebar-coexistence. The shell files every Session it lists; the ones this
+  // plugin owns (Bot chats and parts, group Sessions, Agent Sessions) are published
+  // here so the shell can keep them out of its own sections.
+  ctx.effect(() => {
+    const publish = () => publishOwnedSessions(window, ownedSessionIds(roster.getSnapshot()))
+    const off = roster.subscribe(publish)
+    publish()
+    return () => {
+      off()
+      publishOwnedSessions(window, [])
+    }
+  }, 'ds-bot: publish owned sessions')
   // Whether DS Bot holds the settings seat; Overlays draws the Settings dialog while it does not.
   const settingsShellHeld = createSource(false)
   let settingsShell = null
@@ -1437,7 +1450,11 @@ export function apply(ctx) {
     const sync = () => {
       const list = ctx.sessions.list.getSnapshot()
       const main = Object.values(list.byId ?? {}).find(session => (session?.retainedBy?.mainView ?? 0) > 0)?.id
-      const plain = isAgentSessionId(main)
+      // local: sidebar-coexistence. A Session the roster does not own was opened from the
+      // shell's own sections, so it shows as the native dsh page.
+      const snap = roster.getSnapshot()
+      const unowned = main !== undefined && !ownedSessionIds(snap).includes(main)
+      const plain = isAgentSessionId(main) || (snap.ready && unowned)
       setPlain(plain)
       if (plain) dropPanels()
       if (main === previous) return

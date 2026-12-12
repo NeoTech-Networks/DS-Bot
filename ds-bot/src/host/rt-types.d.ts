@@ -406,6 +406,10 @@ export interface HostRuntime {
   createRoom: any
   /** @owner src/host/roster.js */
   createSession: any
+  /** @owner src/host/credit-guard.js */
+  creditGuardCheck: any
+  /** @owner src/host/credit-guard.js */
+  creditGuardView: any
   /** @owner index.js */
   ctx: any
   /** @owner src/host/release-notes.js */
@@ -1942,6 +1946,8 @@ export interface HostRuntime {
   sendConfirmWaitMs?: any
   /** @externalHook test shell detection override in workspace-panel.js */
   shellDetectOptions?: any
+  /** @externalHook [local] test stale-work age override in dsh-adapter.js */
+  staleRunningWorkMs?: any
   /** @externalHook test platform override in workspace-panel.js */
   watchPlatform?: any
   /** @externalHook test watcher override in workspace-panel.js */

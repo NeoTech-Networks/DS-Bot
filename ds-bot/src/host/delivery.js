@@ -6,6 +6,7 @@
 // in-memory `pendingSilent` buffers or `agent.inject()` while busy.
 import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { announceGate, ensurePlanOff, relayPlanApproval } from './card-gate.js'
 import { HISTORY_TIMEOUT_MS, LONG_HEAD, MESSAGE_INLINE_MAX, READ_LINE_MAX, SOURCE_KIND, TEXT_KEPT, TEXT_SHOW_MAX } from './constants.js'
 import { headOf, textOf } from './text.js'
 import { sameConversation } from './threads.js'
@@ -13,6 +14,8 @@ import { visibleCharCount } from '../shared/text-count.js'
 
 export function install(rt) {
   const { ctx, state } = rt
+  // The card gate says once that it is loaded, so its log proves which code runs.
+  void announceGate(rt)
 
   const resolveAgent = async (sessionId) => {
     try {
@@ -53,6 +56,7 @@ export function install(rt) {
     if (role === 'reply') return `[Work${tag} completed by ${fromName} · closed${goesOn}; reply [PASS] if nothing needs to be told to the user]`
     if (role === 'ask_back') return `[Work${tag} · ${fromName} asks before continuing${goesOn} · call answer_work to unblock or cancel_work to stop]`
     if (role === 'answer') return `[Work${tag} · ${fromName} answered your question · continue and reply when done]`
+    if (role === 'voided') return `[Question voided by ${fromName}]`
     if (role === 'room') return `[Group chat "${roomName}" · ${label}]`
     if (role === 'group-note') return `[Group chat "${roomName}" · body @Name woke nobody · no reply needed]`
     if (role === 'report') return `[Group chat "${roomName}" · ${reportLabel}${goesOn}]`
@@ -304,6 +308,7 @@ export function install(rt) {
     merged = false,
     abandoned = false,
     abandonedReason,
+    handedBack = false,
     recordExchange = true,
     askedBy,
     resultRef,
@@ -367,6 +372,7 @@ export function install(rt) {
       ...(roomId ? { roomId } : {}),
       ...(audience === 'user' ? { audience } : {}),
       ...(deferred ? { deferred: true } : {}),
+      ...(handedBack ? { handedBack: true } : {}),
       ...(resumed ? { resumed: true } : {}),
       ...(retried ? { retried: true } : {}),
       ...(askedBy ? { askedBy } : {}),
@@ -446,6 +452,7 @@ export function install(rt) {
           await (rt.withSessionLease ?? ((_id, fn) => fn()))(targetSessionId, async () => {
             await rt.ensureCapabilities?.(targetSessionId)
             const agent = await resolveAgent(targetSessionId)
+            ensurePlanOff(rt, agent, 'delivery')
             if (shouldEnqueue?.(agent) === false) return exchangeId
             if (typeof agent.appendNote === 'function') {
               agent.appendNote(message, { idempotencyKey: idemKey })
@@ -459,6 +466,10 @@ export function install(rt) {
           await rt.ensureCapabilities?.(targetSessionId)
           const agent = await resolveAgent(targetSessionId)
           if (shouldEnqueue?.(agent) === false) return exchangeId
+          // A Main Bot relaying a plan approval takes the Bot out of plan mode, before the
+          // message that carries it is read (card-gate.js).
+          ensurePlanOff(rt, agent, 'delivery')
+          relayPlanApproval(rt, { fromId, toId, agent, text })
           if (steer) agent.steer(message, { idempotencyKey: idemKey })
           else agent.followup(message, { idempotencyKey: idemKey })
           enqueued = true
@@ -487,6 +498,9 @@ export function install(rt) {
     try {
       for await (const event of rt.eventsBackwards(entry.sessionId ?? rt.chatOf(entry.to), AbortSignal.timeout(HISTORY_TIMEOUT_MS))) {
         if (event.type !== 'user/message' || event.data?.source?.exchangeId !== entry.id) continue
+        // A hand-back carries a pointer, not the message; the delivery that brought it is
+        // further back and is what the dialog shows.
+        if (event.data.source.handedBack === true) continue
         const delivered = textOf(event.data.content)
         const text = delivered.slice(delivered.indexOf('\n') + 1)
         return { text: headOf(text, TEXT_SHOW_MAX), whole: text.length <= TEXT_SHOW_MAX }
