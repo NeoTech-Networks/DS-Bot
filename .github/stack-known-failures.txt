@@ -74,7 +74,6 @@ test/im-withheld-question.test.js :: withheld Feishu private question when origi
 test/im-withheld-question.test.js :: withheld state survives part switch and clears when dismissed or replaced by a fresh turn
 test/im.test.js :: API turns cannot acquire an IM origin from input arriving during their output
 test/im.test.js :: IM dispatch return or task-report coalesced into a non-IM Web/Bot turn never hijacks that turn for IM (#1836, #1894)
-test/im.test.js :: IM-origin delegate_work dispatch returns the summary reply to the originating IM chat and respects unpair/mix guards (#1836)
 test/im.test.js :: IM-origin post_to_group routes group approval and final report back to the originating IM DM (#1836, #1894)
 test/im.test.js :: QQ coalesces consecutive bot text blocks and still filters bot-triggered silent blocks (#2488)
 test/im.test.js :: QQ keeps silent-looking text when the Bot reply is addressed to the user (#2488)
@@ -98,7 +97,6 @@ test/im.test.js :: reply origin: current-turn launch ownership (missing job owne
 test/im.test.js :: reply origin: current-turn launch ownership (unknown child)
 test/im.test.js :: reply origin: current-turn launch ownership (unknown job)
 test/im.test.js :: reply origin: current-turn launch ownership (wrong job owner)
-test/im.test.js :: same-IM report_back: false before report_back: true stays untainted, and failed postToRoom never taints existing IM reports (#1836, #1894)
 test/parts-active-signals.test.js :: activeWorkSignals is re-checked AFTER await canMakeRoom() so an approval opened mid-check blocks below-hard switch
 test/parts-active-signals.test.js :: activeWorkSignals protects open required coordDb waits (call/ask/need_input) and resumes switching once resolved
 test/parts-active-signals.test.js :: deferred idle switch after non-empty checkpoint above check line survives >20 non-required waits and recovers without waiting for C/4 growth
