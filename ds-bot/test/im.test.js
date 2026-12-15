@@ -6227,6 +6227,29 @@ test('memory recall or time context before an IM dispatch return keeps the saved
   assert.deepEqual(s.fake.sent, [])
 })
 
+test('a Claude Code hook note before an IM dispatch return keeps the saved IM origin', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const { one } = await pairedConn(s)
+  one.chats['dm-u1'] = { kind: 'direct', title: 'U1', at: 1 }
+  await s.rt.save()
+  const origin = { connId: one.id, chatKey: 'dm-u1', senderId: 'u1', binding: 'bot:a' }
+  const hook = { kind: 'hooks-claude-code' }
+  const reply = replyTo => ({ kind: 'bot', form: 'relay', role: 'reply', replyTo })
+  const turn = async (n, sources, text) => {
+    s.emitEvent('a', 'turn/start', { turn: n })
+    for (const source of sources) s.emitEvent('a', 'user/message', { source, content: [{ type: 'text', text: 'context' }] })
+    s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text }] } })
+    s.emitEvent('a', 'turn/end', { turn: n, reason: { kind: 'completed' } })
+    await s.flush()
+  }
+  s.rt.rememberImReplyOrigin('rep-hook', origin)
+  s.fake.sent.length = 0
+
+  await turn(1, [hook, reply('rep-hook')], 'after hook')
+  assert.deepEqual(s.fake.sent.map(e => [e.chat.key, e.text]), [['dm-u1', 'after hook']])
+})
+
 test('group IM dispatch return blocks live late Web work, keeps multi-user IM group alive, and respects member non-IM turns (#1836, #1894)', async (t) => {
   const s = await start()
   t.after(s.stop)

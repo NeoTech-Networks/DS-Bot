@@ -4511,6 +4511,10 @@ export function install(rt) {
     if (kind === 'job') work.jobs.delete(id)
     else if (kind === 'child') work.children.delete(id)
   }
+  // [2026-12-14 local] Text a Claude Code hook injects is Host context, not someone
+  // typing. Counted as non-IM input, it branded a turn that a teammate's result opened
+  // as not Steve's: the reply stayed on the PC and later handoffs lost his chat.
+  const isHookContext = source => source?.kind === 'hooks-claude-code'
   // Shared saved-origin restoration for background task reports and IM dispatch returns
   // (`reply` / `report`). Never lets an async return retroactively claim a turn that began
   // with non-IM input, and never re-arms a group while a live Web round or late Web member
@@ -4624,6 +4628,7 @@ export function install(rt) {
   // Classifies a user message pulled directly from a room Session's inbox (drainRoomInbox)
   // through the same IM claim/drop/consume state machine as a normal user/message event.
   const classifyRoomUserSource = (roomSid, source) => {
+    if (isHookContext(source)) return { ignored: true, origin: undefined }
     const room = rt.roomOf(roomSid)
     if (room === undefined) return { ignored: true, origin: undefined }
     const rpcId = source?.rpcId
@@ -4748,7 +4753,7 @@ export function install(rt) {
       if (savedRequest?.entry.consumedOn !== undefined) return
       // Host-injected context (memory recall, time context, silent Bot notes/cancellations/
       // stops) and foreground handoffs never touch pendingReset or drop/mix the IM origin.
-      if (isContextOnlySource(source) || (source?.kind === SOURCE_KIND && source.role === 'task-handoff')) {
+      if (isContextOnlySource(source) || isHookContext(source) || (source?.kind === SOURCE_KIND && source.role === 'task-handoff')) {
         // intentionally ignored
       } else {
         const imOrigin = source?.imOrigin
@@ -4807,6 +4812,11 @@ export function install(rt) {
             : (rt.imReplyOrigin?.(source.replyTo) ?? normalizeCoordImOrigin(imOrigin))
           const owner = rt.groupOwners.get(session.id)
           restoreSavedOrigin(session.id, saved, { roomId: owner?.roomId, requireBinding: true, dropWhenUnsaved: true })
+          // [2026-12-12 local] A teammate's answer to work Steve asked for from Telegram
+          // starts a new turn that counted as Bot-to-Bot, so the manager's reply stayed on
+          // the PC (Sales Overlord on LinkedIn, CFO on Amex). Once that answer has been
+          // routed back to Steve's chat, the turn is his and its text goes to him.
+          if (origins.has(session.id) && !mixed.has(session.id) && !nonImTurn.has(session.id)) turnFor.set(session.id, 'user')
         } else if (typeof rpcId === 'string' && rpcId.startsWith('im:')) {
           admitImRpc(session.id, rpcId, savedRequest, event.seq)
         } else {
