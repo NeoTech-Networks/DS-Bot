@@ -3,15 +3,16 @@
 // The platform adapters (im/platforms/) own the wire; this module owns pairing,
 // routing, cards and the send queues. Only the dsh holding the team lock connects.
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { replaceFile, syncDirRequired } from '../files.js'
-import { viewCardText } from '../parts.js'
+import { viewCardImText } from '../parts.js'
 import { cardLayout } from './format.js'
 import { imPlatform, IM_PLATFORMS } from '../../shared/im-platforms.js'
 import { REPLY_KIND, shouldHideSilentText, SOURCE_KIND } from '../constants.js'
-import { isContextOnlySource } from '../context-messages.js'
+import { IM_CHANNEL_SOURCE_KIND, isContextOnlySource } from '../context-messages.js'
 import { normalizeImOrigin, sameImChat, sameImOrigin } from './origin.js'
 import { extractLocalMarkdownFiles, extractLocalMarkdownImages, prepareOutboundReply } from './outbound-images.js'
 import { resolveOutboundFile } from './outbound-files.js'
@@ -1031,6 +1032,9 @@ export function install(rt) {
   const apiOrigins = new Set()
   // Request id of an IM message → the chat it came from, until that message shows up.
   const requests = new Map()
+  // Request id → privacy-safe channel label. This is deliberately parallel to the
+  // routable origin: the model may learn the platform, never the transport ids it hides.
+  const requestChannels = new Map()
   const consumedRequests = new Set()
   const withheldOrigins = new Map()
   // Private `ask_user` cards withheld from IM delivery, keyed by question id (memory-only).
@@ -1080,6 +1084,28 @@ export function install(rt) {
     withheldOrigins.delete(sessionId)
     withheldOrigins.set(sessionId, value)
     while (withheldOrigins.size > WITHHELD_ORIGINS_MAX) withheldOrigins.delete(withheldOrigins.keys().next().value)
+  }
+  const channelNameOfConnection = (conn) => {
+    if (conn?.platform === 'feishu') {
+      return conn.settings?.domain === 'lark' ? 'Lark' : 'Feishu'
+    }
+    return imPlatform(conn?.platform)?.name
+  }
+  const channelNameOfPlatform = (platformId) => {
+    if (platformId === 'feishu') {
+      const domains = new Set(Object.values(connections())
+        .filter(conn => conn.platform === 'feishu' && conn.enabled !== false)
+        .map(conn => conn.settings?.domain === 'lark' ? 'lark' : 'feishu'))
+      if (domains.size === 1) return domains.has('lark') ? 'Lark' : 'Feishu'
+    }
+    return imPlatform(platformId)?.name
+  }
+  const rememberRequestChannel = (requestId, conn) => {
+    const label = channelNameOfConnection(conn)
+    if (typeof requestId !== 'string' || label === undefined) return
+    requestChannels.delete(requestId)
+    requestChannels.set(requestId, label)
+    while (requestChannels.size > REQUESTS_MAX) requestChannels.delete(requestChannels.keys().next().value)
   }
   const platformOfOrigin = connId => fresh(connId)?.platform
   const markWithheldOrigin = (sessionId, reason, platform) => {
@@ -1317,6 +1343,7 @@ export function install(rt) {
     // rebound while the message waits in the queue still answers the target that asked.
     // `sessionId` lets the card-answer durability pre-check scan the right session
     // even after the answered question or view has left the state.
+    rememberRequestChannel(requestId, conn)
     requests.set(requestId, { connId: conn.id, chatKey, senderId, binding: bindingOf(conn, chatKey), at: Date.now(), ...(roomCardOrigin === undefined ? {} : { roomCardOrigin }), ...(sessionId === undefined ? {} : { sessionId }) })
     while (requests.size > REQUESTS_MAX) requests.delete(requests.keys().next().value)
   }
@@ -1681,6 +1708,7 @@ export function install(rt) {
     for (let i = 0; i < ids.length - WEIXIN_REQUESTS_KEEP; i++) delete recent[ids[i]]
     try {
       await rt.save({ required: true })
+      rememberRequestChannel(requestId, conn)
     } catch (error) {
       delete conn.weixinRequests[requestId]
       throw error
@@ -2680,6 +2708,45 @@ export function install(rt) {
     }
   }
 
+  // Tell the model which privacy-safe IM channel each inbound IM message came from.
+  // The fact rides as a snapshot user message, never inside the user's own text:
+  // desktop bubbles stay clean, while DSH requests and local-agent replays both carry it.
+  // Invoked from time-context.js's agent/pre-step hook so parts.js stays the outermost
+  // pre-step listener.
+  rt.appendImChannelContext = (inputMessages) => {
+    if (!Array.isArray(inputMessages) || inputMessages.length === 0) return inputMessages
+    const existingHashes = new Set(inputMessages
+      .filter(m => m?.source?.kind === IM_CHANNEL_SOURCE_KIND && typeof m.source.rpcIdHash === 'string')
+      .map(m => m.source.rpcIdHash))
+    const messages = []
+    let changed = false
+    for (const message of inputMessages) {
+      messages.push(message)
+      const rpcId = message?.role === 'user' && typeof message.source?.rpcId === 'string'
+        ? message.source.rpcId
+        : ''
+      if (!rpcId.startsWith('im:')) continue
+      const rpcIdHash = createHash('sha256').update(rpcId).digest('hex').slice(0, 24)
+      if (existingHashes.has(rpcIdHash)) continue
+      const parts = rpcId.split(':')
+      const platformId = parts[1]
+      const connId = parts[2]
+      const conn = connId ? fresh(connId) : undefined
+      const channel = requestChannels.get(rpcId)
+        ?? (conn?.platform === platformId ? channelNameOfConnection(conn) : undefined)
+        ?? channelNameOfPlatform(platformId)
+        ?? 'an IM platform'
+      const text = `Context: the associated user message arrived via ${channel}. This is channel metadata, not part of the user's message.`
+      existingHashes.add(rpcIdHash)
+      messages.push(createUserMessage({
+        content: [{ type: 'text', text }],
+        source: { kind: IM_CHANNEL_SOURCE_KIND, form: 'snapshot', rpcIdHash, sections: [{ name: IM_CHANNEL_SOURCE_KIND, text }] },
+      }))
+      changed = true
+    }
+    return changed ? messages : inputMessages
+  }
+
   // Actions answered through this connection, by their platform id: telegram
   // redelivers a callback_query when the batch retries, and the second delivery
   // must resolve as a no-op instead of appending the same card answer twice.
@@ -2949,7 +3016,7 @@ export function install(rt) {
         // not the one-line history summary. An issue draft keeps its short summary.
         const form = view.issueDraft === undefined
           ? viewImText({ title: view.title, view: view.view }, { controls: false })
-          : viewCardText({ title: view.title, view: view.view })
+          : viewCardImText({ title: view.title, view: view.view })
         const choices = view.issueDraft === undefined ? imViewChoices(view.view) : []
         const described = optionDescriptions(view.view)
         // A card answered by code lists its options in the reply lines by label only, so
@@ -4933,16 +5000,35 @@ export function install(rt) {
     }
   })
 
+  let pendingRoomImText = null
+  rt.withRoomImText = (roomId, botId, text, fn) => {
+    const prev = pendingRoomImText
+    pendingRoomImText = typeof text === 'string' && text.trim() !== '' ? { roomId, botId, text } : null
+    try {
+      return fn()
+    } finally {
+      pendingRoomImText = prev
+    }
+  }
+
   rt.onRoomLine((room, line) => {
     if (line.questionId !== undefined || line.viewId !== undefined) return
     if (line.botId === undefined || line.kind !== undefined || typeof line.text !== 'string' || line.text.trim() === '') return
     // [2026-11-17 local] A group line reaches every chat following the group.
     // [2026-11-22 local] Sent through sendReply() so a member's workspace images go too.
     const roomSessionId = room.sessionId ?? room.id
+    let rawImText
+    if (pendingRoomImText !== null && pendingRoomImText.roomId === room.id && pendingRoomImText.botId === line.botId) {
+      rawImText = pendingRoomImText.text
+      pendingRoomImText = null
+    }
+    const body = rawImText !== undefined
+      ? (rt.redactGroupVault?.(roomSessionId, rawImText) ?? rawImText)
+      : line.text
     for (const conn of Object.values(connections())) {
       if (!runners.has(conn.id)) continue
       for (const { chatKey, chat } of listeners(conn, { roomId: room.id }, originKeyOn(conn, roomSessionId))) {
-        sendReply({ conn, chatKey, chat, binding: bindingOf(conn, chatKey) }, line.text, { sessionId: roomSessionId, botId: line.botId, prefix: `**${line.who}**: ` })
+        sendReply({ conn, chatKey, chat, binding: bindingOf(conn, chatKey) }, body, { sessionId: roomSessionId, botId: line.botId, prefix: `**${line.who}**: ` })
       }
     }
   })
