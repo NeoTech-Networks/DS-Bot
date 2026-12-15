@@ -21,6 +21,7 @@
 # 2026-12-09 (ds-bot 0.4.9, PR #59 run 48296794067): B2 mid-turn pruning fails on the size margin our void_question tool and rule add to its 50k fixture (passes with upstream prompt.js or tools.js); the other three are fan-out, blank-line and fresh-part guard classes; idle compactNow overflow failed once on Linux, passes on Windows: flaky.
 ~ test/context-pr1-durability.test.js :: B10: repeated idle turns when canMakeRoom is false back off instead of calling steward every turn
 ~ test/local-agents-probe-hardening.test.js :: runProbeCommand force-kills SIGTERM-ignoring child and grandchild processes on timeout, abort, and output overflow
+~ test/im.test.js :: a form view stays a text card and a number goes to the Bot
 test/bot-messages.test.js :: a joined request crosses a part switch and is handed back in the new part
 test/bot-messages.test.js :: a request from a name with brackets keeps its body when replayed after the current work
 test/bot-messages.test.js :: a request steered into a running turn is recorded once and answered in a turn of its own
