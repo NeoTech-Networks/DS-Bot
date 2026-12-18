@@ -3379,11 +3379,11 @@ const STALE_RUNNING_WORK_MS = 10 * 60_000
   const holdForResultBatch = (candidate) => {
     const windowMs = Number(process.env.DSBOT_RESULT_BATCH_MS)
     if (!(windowMs > 0) || candidate?.kind !== 'foreground') return false
-    const name = rt.botOf?.(candidate.botId)?.name
-    if (typeof name !== 'string') return false
-    const listed = String(process.env.DSBOT_RESULT_BATCH_BOTS ?? '').split(',')
-    if (!listed.some(entry => entry.trim().toLowerCase() === name.toLowerCase())) return false
     try {
+      const name = rt.botOf?.(candidate.botId)?.name
+      if (typeof name !== 'string') return false
+      const listed = String(process.env.DSBOT_RESULT_BATCH_BOTS ?? '').split(',')
+      if (!listed.some(entry => entry.trim().toLowerCase() === name.toLowerCase())) return false
       return rt.coordDb.resultBatchHold({ workId: candidate.workId, windowMs }) === true
     } catch {
       return false

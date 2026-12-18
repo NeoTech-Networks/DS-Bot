@@ -2309,6 +2309,14 @@ export function openCoordinationDb({
       const call = row.call_id ? stmt.getCall.get(row.call_id) : undefined
       const child = call ? stmt.getWork.get(call.child_work_id) : undefined
       if (child?.im_origin_json) return false
+      // The chat layer also finds the origin in the message payload and in call or work meta.
+      const hasOrigin = (json) => {
+        const v = fromJson(json)
+        return Boolean(v?.imOrigin ?? v?.workMeta?.imOrigin)
+      }
+      if (hasOrigin(row.payload_json) || hasOrigin(call?.meta_json) || hasOrigin(child?.meta_json)) return false
+      // No call to trace the origin through: treat as possibly person-awaited.
+      if (!call) return false
       oldest = Math.min(oldest, row.created_at)
     }
     return (nowMs ?? now()) - oldest < windowMs

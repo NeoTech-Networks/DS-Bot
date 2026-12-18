@@ -51,8 +51,10 @@ test('result batch hold: a young result from another Bot is held and released af
 
 test('result batch hold: the window runs from the oldest unread result, so later results never extend it', (t) => {
   const { db, overlord } = setup(t)
-  db.receiveMessage({ workId: overlord.workId, kind: 'result', bodyPreview: 'first', wake: true })
-  db.receiveMessage({ workId: overlord.workId, kind: 'result', bodyPreview: 'second', wake: true })
+  const a = delegate(db, overlord)
+  const b = delegate(db, overlord)
+  db.receiveMessage({ workId: overlord.workId, kind: 'result', bodyPreview: 'first', callId: a.call.callId, wake: true })
+  db.receiveMessage({ workId: overlord.workId, kind: 'result', bodyPreview: 'second', callId: b.call.callId, wake: true })
   assert.equal(db.resultBatchHold({ workId: overlord.workId, windowMs: WINDOW, nowMs: T0 + WINDOW - 1000 }), true)
   assert.equal(db.resultBatchHold({ workId: overlord.workId, windowMs: WINDOW, nowMs: T0 + WINDOW + 1000 }), false)
 })
@@ -96,4 +98,14 @@ test('result batch hold: a held ready token stays in place and is claimed once t
   nowMs = T0 + WINDOW + 1000
   const claim = db.claimReady({ workId: overlord.workId, candidateFilter: filter })
   assert.deepEqual(claim.unreadMessages.map(message => message.bodyPreview), ['A', 'B'])
+})
+
+test('result batch hold: an origin found only in the message payload, or a result with no call, is never held', (t) => {
+  const { db, overlord } = setup(t)
+  const { call } = delegate(db, overlord)
+  db.receiveMessage({ workId: overlord.workId, kind: 'result', bodyPreview: 'x', callId: call.callId, payload: { imOrigin: { connId: 'tg1', chatKey: 'c1' } }, wake: true })
+  assert.equal(db.resultBatchHold({ workId: overlord.workId, windowMs: WINDOW, nowMs: T0 + 1000 }), false)
+  const second = setup(t)
+  second.db.receiveMessage({ workId: second.overlord.workId, kind: 'result', bodyPreview: 'no call', wake: true })
+  assert.equal(second.db.resultBatchHold({ workId: second.overlord.workId, windowMs: WINDOW, nowMs: T0 + 1000 }), false)
 })
