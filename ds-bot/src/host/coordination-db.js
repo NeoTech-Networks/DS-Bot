@@ -2308,7 +2308,7 @@ export function openCoordinationDb({
       if (row.kind !== 'result') return false
       const call = row.call_id ? stmt.getCall.get(row.call_id) : undefined
       const child = call ? stmt.getWork.get(call.child_work_id) : undefined
-      if (child?.im_origin_json) return false
+      if (child?.im_origin_json || child?.origin_kind === 'group' || child?.origin_kind === 'group_report') return false
       // The chat layer also finds the origin in the message payload and in call or work meta.
       const hasOrigin = (json) => {
         const v = fromJson(json)
