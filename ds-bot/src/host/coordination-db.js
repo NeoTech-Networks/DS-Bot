@@ -2292,6 +2292,36 @@ export function openCoordinationDb({
     })
   }
 
+  // [2026-12-17 local] Every result a Bot hands back wakes a whole Overlord chat, and each wake
+  // re-reads the chat from a cold cache. True while all the unread wake-ups of a work are results
+  // that arrived less than `windowMs` ago, so several results are read in one turn. A request,
+  // question, answer or revision, and any result a person is waiting on (the delegated work
+  // carries a chat origin), is never held.
+  function resultBatchHold({ workId, windowMs, nowMs } = {}) {
+    ensureOpen()
+    nonEmptyString(workId, 'workId')
+    if (!(windowMs > 0)) return false
+    const unread = stmt.unreadInbox.all(workId).filter(row => row.kind !== 'note')
+    if (unread.length === 0) return false
+    let oldest = Infinity
+    for (const row of unread) {
+      if (row.kind !== 'result') return false
+      const call = row.call_id ? stmt.getCall.get(row.call_id) : undefined
+      const child = call ? stmt.getWork.get(call.child_work_id) : undefined
+      if (child?.im_origin_json || child?.origin_kind === 'group' || child?.origin_kind === 'group_report') return false
+      // The chat layer also finds the origin in the message payload and in call or work meta.
+      const hasOrigin = (json) => {
+        const v = fromJson(json)
+        return Boolean(v?.imOrigin ?? v?.workMeta?.imOrigin)
+      }
+      if (hasOrigin(row.payload_json) || hasOrigin(call?.meta_json) || hasOrigin(child?.meta_json)) return false
+      // No call to trace the origin through: treat as possibly person-awaited.
+      if (!call) return false
+      oldest = Math.min(oldest, row.created_at)
+    }
+    return (nowMs ?? now()) - oldest < windowMs
+  }
+
   function peekReady({ botId, limit = 50 } = {}) {
     ensureOpen()
     const rows = botId
@@ -5260,6 +5290,7 @@ export function openCoordinationDb({
     resolveWait,
     detectWaitCycle,
     peekReady,
+    resultBatchHold,
     claimReady,
     claimDirectContinuation,
     beginDeliveryAttempt,
