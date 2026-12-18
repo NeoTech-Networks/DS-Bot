@@ -3371,6 +3371,25 @@ const STALE_RUNNING_WORK_MS = 10 * 60_000
 
   const dispatchErrorListeners = new Map()
 
+  // [2026-12-17 local] Off unless DSBOT_RESULT_BATCH_MS (a window in milliseconds) and
+  // DSBOT_RESULT_BATCH_BOTS (comma-separated Bot names) are set in the Harness environment.
+  // A listed Bot's own chat then waits up to the window when only results from other Bots are
+  // waiting, so they arrive as one batch. The ready token stays in place and the periodic
+  // reconcile claims it once the window has passed; see coordDb.resultBatchHold for the exceptions.
+  const holdForResultBatch = (candidate) => {
+    const windowMs = Number(process.env.DSBOT_RESULT_BATCH_MS)
+    if (!(windowMs > 0) || candidate?.kind !== 'foreground') return false
+    const name = rt.botOf?.(candidate.botId)?.name
+    if (typeof name !== 'string') return false
+    const listed = String(process.env.DSBOT_RESULT_BATCH_BOTS ?? '').split(',')
+    if (!listed.some(entry => entry.trim().toLowerCase() === name.toLowerCase())) return false
+    try {
+      return rt.coordDb.resultBatchHold({ workId: candidate.workId, windowMs }) === true
+    } catch {
+      return false
+    }
+  }
+
   function kickScheduler({ botId, workId, throwOnError = false, suppressParentNotify = true } = {}) {
     if (disposed || rt.readOnly?.() !== undefined) return Promise.resolve()
     let coordDb
@@ -3430,7 +3449,7 @@ const STALE_RUNNING_WORK_MS = 10 * 60_000
                   ...filter,
                   excludeWorkIds: deferredWorkIds,
                   excludeSessionIds: collectBusySessions(),
-                  candidateFilter: candidate => rt.startupDispatchHoldReason?.(candidate) === undefined,
+                  candidateFilter: candidate => rt.startupDispatchHoldReason?.(candidate) === undefined && !holdForResultBatch(candidate),
                 })
                 if (!claim) return false
                 beginWorkDispatch(claim.work.workId)
