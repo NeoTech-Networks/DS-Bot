@@ -133,6 +133,20 @@ export const isPassSentinelText = text => PASS_SENTINEL_TEXT.test(String(text ??
 export const shouldHideSilentText = (text, botTriggered) => isPassSentinelText(text)
   || (botTriggered === true && isSilentTurnText(text))
 
+// Bot-to-Bot bookkeeping (`Board: done - …`, `RESULT: …`, `track job | …`) that must not
+// reach the user's chat app. Other Bots and the external API still get the full text.
+const STATUS_LABEL = /^[ \t]*[*_`]{0,2}(?:Board|RESULT)[*_`]{0,2}[ \t]*:[*_`]{0,2}[ \t]*(?:done|blocked|needs steve|working)\b[*_`]{0,2}[ \t]*[-.:]?[ \t]*/i
+const TRACK_LINE = /^[ \t]*`?track [^|\n]+(?:\|[^|\n]*){3,}$/i
+export const stripInternalLines = text => {
+  const lines = String(text ?? '').split('\n')
+  const kept = lines.filter(line => !STATUS_LABEL.test(line) && !TRACK_LINE.test(line))
+  if (kept.length === lines.length) return String(text ?? '')
+  const rest = kept.join('\n').replace(/\n{3,}/g, '\n\n').trim()
+  if (rest !== '') return rest
+  // The status line is the whole message: keep what it says, without the label.
+  return lines.map(line => line.replace(STATUS_LABEL, '')).filter(line => !TRACK_LINE.test(line)).join('\n').trim()
+}
+
 // Tools that render visible user-facing UI cards, interactive views, handoffs, or files.
 // A turn that invokes any of these must never be auto-hidden as a silent turn.
 export const USER_UI_TOOLS = new Set([

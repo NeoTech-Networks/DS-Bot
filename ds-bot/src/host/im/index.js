@@ -11,7 +11,7 @@ import { replaceFile, syncDirRequired } from '../files.js'
 import { viewCardImText } from '../parts.js'
 import { cardLayout } from './format.js'
 import { imPlatform, IM_PLATFORMS } from '../../shared/im-platforms.js'
-import { REPLY_KIND, shouldHideSilentText, SOURCE_KIND } from '../constants.js'
+import { REPLY_KIND, shouldHideSilentText, SOURCE_KIND, stripInternalLines } from '../constants.js'
 import { IM_CHANNEL_SOURCE_KIND, isContextOnlySource } from '../context-messages.js'
 import { normalizeImOrigin, sameImChat, sameImOrigin } from './origin.js'
 import { extractLocalMarkdownFiles, extractLocalMarkdownImages, prepareOutboundReply } from './outbound-images.js'
@@ -1621,7 +1621,8 @@ export function install(rt) {
     if (binding !== undefined && bindingOf(liveConn, chatKey) !== binding) return undefined
     return liveConn
   }
-  const sendReply = (origin, body, { sessionId, botId, prefix = '' } = {}) => {
+  const sendReply = (origin, raw, { sessionId, botId, prefix = '' } = {}) => {
+    const body = typeof raw === 'string' ? stripInternalLines(raw) : raw
     // [2026-11-27 local] Bots write a lone zero-width space to say nothing after a card;
     // Telegram counts it as no text and refuses it ("text must be non-empty").
     if (typeof body !== 'string' || body.replace(/[\s\u200b-\u200f\u2060\ufeff]/g, '') === '') return
@@ -4981,17 +4982,19 @@ export function install(rt) {
         flushHeld(botId)
         // [2026-12-09 local] The whole view, not the one-line history summary. Who hears it
         // is unchanged: every turn, every setting, as before.
-        mirror(botId, viewImText({ title: item.title, view: item.view }) || (item.title ?? ''), () => true, session.id)
+        mirror(botId, stripInternalLines(viewImText({ title: item.title, view: item.view }) || (item.title ?? '')), () => true, session.id)
         continue
       }
       if (item.kind !== 'bot' || peerTurn) continue
       // A Bot's [PASS] answer to another Bot's report says nothing to the user (0.4.x).
       const liveEntry = rt.live?.get(session.id)
       if (shouldHideSilentText(item.text, liveEntry?.userInput !== true && liveEntry?.info?.kind === SOURCE_KIND)) continue
-      mirror(botId, item.text, mode => mode === 'all', session.id)
+      const shown = stripInternalLines(item.text)
+      if (shown === '') continue
+      mirror(botId, shown, mode => mode === 'all', session.id)
       const held = bookends.get(session.id)
-      if (held === undefined) bookends.set(session.id, { botId, sessionId: session.id, first: item.text })
-      else held.last = item.text
+      if (held === undefined) bookends.set(session.id, { botId, sessionId: session.id, first: shown })
+      else held.last = shown
     }
     if (event.type === 'turn/end') {
       const held = bookends.get(session.id)
