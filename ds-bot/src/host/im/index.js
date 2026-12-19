@@ -2847,11 +2847,14 @@ export function install(rt) {
   }
 
   // ------------------------------------------------------------------ cards
+  // [2026-12-19 local] A card with tappable buttons never asks for a typed number
+  // (Steve's rule). Platforms without buttons still need the line.
+  const numberHint = (hasButtons, key = 'numbers') => (hasButtons ? '' : `\n(${text(key)})`)
   const cardText = {
-    question: (bot, question) => {
+    question: (bot, question, hasButtons = false) => {
       const options = (question.options ?? []).map((option, index) => `${index + 1}. ${option.label}${option.description ? ` - ${option.description}` : ''}`).join('\n')
-      const hint = question.multiSelect === true ? text('numbersMulti') : text('numbers')
-      return `${text('question', { bot })}${question.question}${question.detail ? `\n${question.detail}` : ''}\n${options}\n(${hint})`
+      const hint = numberHint(hasButtons, question.multiSelect === true ? 'numbersMulti' : 'numbers')
+      return `${text('question', { bot })}${question.question}${question.detail ? `\n${question.detail}` : ''}\n${options}${hint}`
     },
     view: (bot, title, choice) => {
       const options = choice.options.map((option, index) => `${index + 1}. ${option.label}${option.description ? ` - ${option.description}` : ''}`).join('\n')
@@ -2862,9 +2865,9 @@ export function install(rt) {
       ? text('privacyApproval', { bot })
       : `${text('approval', { bot })}${entry.tool}${entry.reason ? `: ${entry.reason}` : ''}${entry.detail?.text ? `\n${entry.detail.text}` : ''}${entry.detail?.code ? `\n${entry.detail.code}` : ''}`),
     // [local] A learning proposal: a new or changed skill, or an edit to a folder's AGENTS.md.
-    learning: (bot, proposal) => {
+    learning: (bot, proposal, hasButtons = false) => {
       const why = proposal.why ? `\n${text('skillWhy')}: ${proposal.why}` : ''
-      const choices = `\n1. ${text('approve')}\n2. ${text('decline')}\n(${text('numbers')})`
+      const choices = `\n1. ${text('approve')}\n2. ${text('decline')}${numberHint(hasButtons)}`
       if (proposal.kind === 'agents') {
         const edits = (proposal.edits ?? []).map(edit => `- ${edit.op}: ${String(edit.text ?? '').split('\n')[0].slice(0, 200)}`).join('\n')
         return `${text('rulesAsk', { bot })}${proposal.folder ?? ''}${edits !== '' ? `\n${edits}` : ''}${why}${choices}`
@@ -2972,7 +2975,7 @@ export function install(rt) {
         const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.question(question) : undefined
         flushHeld(botId)
         const targets = owner !== undefined ? listeners(conn, { roomId: owner.roomId }) : botCardTargets(conn, botId)
-        await sendCard(conn, cardKey, targets, cardText.question(bot.name, question), buttons, true)
+        await sendCard(conn, cardKey, targets, cardText.question(bot.name, question, buttons !== undefined), buttons, true)
       }
       // Approvals: one card per open approval id, resent to chats whose earlier send dropped.
       // Privacy approvals send a content-free notice (like secret requests), never exposing
@@ -3022,11 +3025,11 @@ export function install(rt) {
         const described = optionDescriptions(view.view)
         // A card answered by code lists its options in the reply lines by label only, so
         // the descriptions the app shows go with the body, once.
-        const picks = choices.length === 0
-          ? (view.issueDraft === undefined && described.size > 0 ? `\n${[...described].map(([label, about]) => `- ${label}: ${about}`).join('\n')}` : '')
-          : `\n${choices.map((choice, index) => `${index + 1}. ${choice.label}${described.has(choice.label) ? ` - ${described.get(choice.label)}` : ''}`).join('\n')}\n(${text('numbers')})`
         const buttons = imPlatform(conn.platform)?.buttons === true && choices.length > 0
           ? choices.map((choice, index) => ({ data: `v:${view.id}:${index}`, label: choice.label })) : undefined
+        const picks = choices.length === 0
+          ? (view.issueDraft === undefined && described.size > 0 ? `\n${[...described].map(([label, about]) => `- ${label}: ${about}`).join('\n')}` : '')
+          : `\n${choices.map((choice, index) => `${index + 1}. ${choice.label}${described.has(choice.label) ? ` - ${described.get(choice.label)}` : ''}`).join('\n')}${numberHint(buttons !== undefined)}`
         await sendCard(conn, cardKey, targets, `${text('viewShow', { bot: bot.name })}${form !== '' ? `\n${form}` : view.title ? `\n${view.title}` : ''}${picks}`, buttons, choices.length > 0,
           view.issueDraft === undefined && choices.length === 0 ? view.view : undefined)
       }
@@ -3045,7 +3048,7 @@ export function install(rt) {
           if (!(Number(proposal.at) >= runtime.learningSince)) continue
           const buttons = imPlatform(conn.platform)?.buttons === true ? cardButtons.learning(proposal.id) : undefined
           flushHeld(botId)
-          await sendCard(conn, `l:${proposal.id}`, botCardTargets(conn, botId), cardText.learning(bot.name, proposal), buttons, true)
+          await sendCard(conn, `l:${proposal.id}`, botCardTargets(conn, botId), cardText.learning(bot.name, proposal, buttons !== undefined), buttons, true)
         }
       }
     }

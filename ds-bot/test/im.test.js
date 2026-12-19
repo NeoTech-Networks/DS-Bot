@@ -1506,7 +1506,7 @@ test('a long card question is split at two sentences before it is sent', async (
   await s.rt.save()
   await s.flush()
   const card = s.fake.sent.find(entry => entry.buttons !== undefined)
-  assert.equal(card.text, 'Chief asks: The build is green. The tests pass.\n\nShip it now?\n\n1. Ship\n\n2. Hold\n(reply with the number)')
+  assert.equal(card.text, 'Chief asks: The build is green. The tests pass.\n\nShip it now?\n\n1. Ship\n\n2. Hold', 'a card with buttons never asks for a typed number')
   assert.deepEqual(card.buttons.map(button => button.label), ['Ship', 'Hold', 'Type my own answer'], 'labels and order are untouched')
 })
 
