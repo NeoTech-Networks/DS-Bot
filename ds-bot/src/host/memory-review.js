@@ -976,6 +976,8 @@ export function installReview(rt, memory) {
   // review that only waits in the line would never run.
   function queueReview(seen) {
     if (stopped || !reviewOn()) return
+    // local patch MAIL_NO_REVIEW: mail bots read untrusted email, so their turns are never saved to memory
+    if (['NeoTech Mail', 'ABC Mail', 'SkyDrone Mail'].includes(rt.botOf(seen.botId)?.name)) return
     const prior = reviewQueue.get(seen.key)
     if (prior !== undefined) {
       if (seen.room !== undefined) reviewQueue.set(seen.key, { ...seen, room: joinLogs(prior.room, seen.room) })
