@@ -2534,6 +2534,7 @@ export const JA = {
   "Needs your confirmation": "確認が必要です",
   "Help needed on the computer": "コンピュータでの手助けが必要です",
   "You control the computer": "あなたがコンピュータを操作中",
+  "Raised {when}": "作成日時: {when}",
   "{name} · foreground": "{name} · フォアグラウンド",
   "{name} waits for the computer": "{name} があなたの操作完了を待っています",
 

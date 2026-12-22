@@ -2534,6 +2534,7 @@ export const FR = {
   "Needs your confirmation": "Nécessite votre confirmation",
   "Help needed on the computer": "Aide requise sur l’ordinateur",
   "You control the computer": "Vous contrôlez l’ordinateur",
+  "Raised {when}": "Créée : {when}",
   "{name} · foreground": "{name} · premier plan",
   "{name} waits for the computer": "{name} attend que l’ordinateur soit libre",
 

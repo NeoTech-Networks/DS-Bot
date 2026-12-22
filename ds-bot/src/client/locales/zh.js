@@ -3667,6 +3667,7 @@ const HOST_ZH = {
   'Needs your confirmation': '需要你确认',
   'Help needed on the computer': '需要你在电脑上帮忙',
   'You control the computer': '你在操控电脑',
+  'Raised {when}': '发起时间：{when}',
   '{name} · foreground': '{name} · 前台',
   '{name} waits for the computer': '{name} 等你停手',
   'Allow agents to choose models for subagents': '允许 Agent 为子代理选择模型',

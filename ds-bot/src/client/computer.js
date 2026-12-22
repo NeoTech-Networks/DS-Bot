@@ -9,7 +9,7 @@ import { IslandPanel, IslandPod } from './ui/island.js'
 import { AppAccessCard } from './approval-card.js'
 import { lookOf } from './characters.js'
 import { inkFill } from './inks.js'
-import { t } from './i18n.js'
+import { dateLocale, t } from './i18n.js'
 import { SelectMenu } from './select-menu.js'
 import { toolArgs } from './text.js'
 
@@ -272,9 +272,14 @@ export function PendingComputerHandoff({ sessionId, bot, hold, actions, inline }
     onPointerDownCapture: keep,
     title: handoffTitle(hold),
     detail: hold.note || null,
-    headMeta: taken ? h('div', { className: 'bt-handoff-state', role: 'status' },
-      h('span', { className: 'bt-handoff-dot', 'aria-hidden': true }),
-      t('You control the computer')) : null,
+    headMeta: [
+      // A card kept through a restart can be days old.
+      Number.isFinite(hold.at) ? h('div', { key: 'raised', className: 'bt-handoff-site' },
+        t('Raised {when}', { when: new Date(hold.at).toLocaleString(dateLocale(), { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) })) : null,
+      taken ? h('div', { key: 'state', className: 'bt-handoff-state', role: 'status' },
+        h('span', { className: 'bt-handoff-dot', 'aria-hidden': true }),
+        t('You control the computer')) : null,
+    ],
     buttons: [
       { key: 'skip', label: t('Skip'), variant: 'secondary', disabled: busy, onClick: () => answer('skip') },
       taken ? null : { key: 'takeover', label: t('Take over'), variant: 'secondary', disabled: busy, onClick: takeOver },
