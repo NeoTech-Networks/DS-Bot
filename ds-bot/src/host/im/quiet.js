@@ -9,7 +9,10 @@ const ASKS = /\b(tell|message|send|show|report|reply|answer|notify|update|ask)\b
 const NEGATED = /(\bdo not|\bdon't|\bnever|\bno need to)\s+(\w+\s+(and|or)\s+)?$/i
 const NEEDS_STEVE = /\bneeds?\s+(Steve|your)\b|\byour\s+(yes|approval|confirmation)\b/i
 
-export const needsSteve = text => NEEDS_STEVE.test(text)
+// How bots say they are stuck.
+const STUCK = /RESULT:\s*(blocked|needs)|can['\u2019]t do|\bblocked\b|\bstuck\b/i
+
+export const needsSteve = text => NEEDS_STEVE.test(text) || STUCK.test(text)
 
 export function asksToReachSteve(text) {
   if (text.includes(FOR_STEVE_MARKER)) return true

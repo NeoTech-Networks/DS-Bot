@@ -1386,7 +1386,7 @@ test('a hand-over to the computer sends one notice, and it settles when the hold
   const s = await start()
   t.after(s.stop)
   await pairedChat(s)
-  let holds = { a: { id: 'h1', by: 'bot', surface: 'computer', note: 'Press Send once in Monday.' } }
+  let holds = { a: { id: 'h1', by: 'bot', surface: 'computer', note: 'Press Send once in Monday.', at: Date.UTC(2026, 11, 22, 0, 34) } }
   s.rt.computerLive = () => ({ holds })
   await s.rt.save()
   await s.flush()
@@ -1395,6 +1395,7 @@ test('a hand-over to the computer sends one notice, and it settles when the hold
   const notices = s.fake.sent.filter(message => /Press Send once in Monday\./.test(message.text))
   assert.equal(notices.length, 1)
   assert.match(notices[0].text, /waiting for you at the computer/)
+  assert.match(notices[0].text, /Raised Dec 2[12], /)
   assert.equal(notices[0].buttons, undefined)
   holds = {}
   await s.rt.save()
@@ -1456,10 +1457,40 @@ test('an answer to a quiet API order stays off the chat, and everything unclear 
   assert.match(await run(['api:k1:r4', 'Count the cards and tell Steve.'], 'Fifteen.'), /Fifteen/)
   assert.match(await run(['api:k1:r5', 'Count. [for-steve]'], 'Sixteen.'), /Sixteen/)
   assert.match(await run(order, 'RESULT: needs Steve. The card is open.'), /card is open/)
+  const early = async () => {
+    const before = s.fake.sent.length
+    s.emitEvent('a', 'turn/start', { turn: 1 })
+    user(...order)
+    for (const text of ['RESULT: blocked - no access.', 'Wrapping up now.']) {
+      s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text }] } })
+    }
+    s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+    await s.rt.imWhenIdle()
+    return s.fake.sent.slice(before).map(message => message.text).join(' ')
+  }
+  assert.match(await early(), /Wrapping up/)
   assert.match(await run(order, 'Half done.', { reason: { kind: 'error' } }), /Half done/)
   assert.match(await run(order, 'Answering you.', { joins: ['im:telegram:x', 'what is up?'] }), /Answering you/)
   writeFileSync(join(s.home, 'im', 'quiet.json'), JSON.stringify({ enabled: false }))
   assert.match(await run(order, 'Filter is off.'), /Filter is off/)
+})
+
+test('the delivery log never holds a URL or a bot token from a send error', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  await pairedChat(s)
+  const token = '123456789:AAHfakefakefakefakefakefake_fake'
+  s.fake.fails.push(Object.assign(new Error(`bad request to https://api.telegram.org/bot${token}/sendMessage (${token})`), { status: 400, permanent: true }))
+  s.rt.computerLive = () => ({ holds: { a: { id: 'h9', by: 'bot', note: 'x' } } })
+  await s.rt.save()
+  await s.flush()
+  let log = ''
+  for (let i = 0; i < 100 && !log.includes('permanent'); i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 20))
+    try { log = readFileSync(join(s.home, 'im', 'delivery.log'), 'utf8') } catch {}
+  }
+  assert.match(log, /permanent: bad request to \[url\] \(\[token\]\)/)
+  assert.doesNotMatch(log, /AAHfake|api\.telegram/)
 })
 
 const PICK_VIEW = { id: 'v1', title: 'Ship it?', view: { type: 'stack', children: [{ type: 'text', text: 'The build is green.' }, { type: 'options', id: 'pick', options: [{ label: 'Ship' }, { label: 'Hold', description: 'wait a day' }] }] } }

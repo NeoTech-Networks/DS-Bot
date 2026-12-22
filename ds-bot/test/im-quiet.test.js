@@ -28,5 +28,8 @@ test('asking for Steve, by marker or wording, keeps the answer going', () => {
 
 test('an answer that needs Steve is recognised', () => {
   for (const text of ['RESULT: needs Steve - one card is open', 'Needs your yes: the move', 'This needs your approval']) assert.equal(needsSteve(text), true, text)
+  for (const text of ['RESULT: blocked - no access', 'RESULT: needs input', "1. Can't do, because the login failed", 'I can\u2019t do it', 'This is blocked', 'The job is stuck']) {
+    assert.equal(needsSteve(text), true, text)
+  }
   assert.equal(needsSteve('RESULT: done - nothing else'), false)
 })

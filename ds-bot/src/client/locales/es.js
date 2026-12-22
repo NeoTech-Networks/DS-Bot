@@ -2568,6 +2568,7 @@ export const ES = {
   'Needs your confirmation': 'Requiere tu confirmación',
   'Help needed on the computer': 'Se necesita ayuda en el ordenador',
   'You control the computer': 'Tú controlas el ordenador',
+  'Raised {when}': 'Creada: {when}',
   '{name} · foreground': '{name} · primer plano',
   '{name} waits for the computer': '{name} espera el ordenador',
 

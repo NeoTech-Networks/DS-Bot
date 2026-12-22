@@ -2568,6 +2568,7 @@ export const DE = {
   'Needs your confirmation': 'Bestätigung erforderlich',
   'Help needed on the computer': 'Hilfe am Computer benötigt',
   'You control the computer': 'Du steuerst den Computer',
+  'Raised {when}': 'Angelegt: {when}',
   '{name} · foreground': '{name} · Vordergrund',
   '{name} waits for the computer': '{name} wartet, bis du fertig bist',
 

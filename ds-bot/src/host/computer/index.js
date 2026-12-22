@@ -177,7 +177,7 @@ export function install(rt) {
   /** @type {Map<string, Map<string, Set<string>>>} sessionId -> windowKey -> Set<`token:${t}`> */
   const windowTokens = new Map()
   /** @type {Map<string, {by:string, reason:string, note:string, callId?:string, surface:'computer'}>} */
-  const holds = persistedHolds(rt.home === undefined ? undefined : join(rt.home, 'computer-holds.json'), (...args) => rt.warn(...args))
+  const holds = persistedHolds(rt.home === undefined ? undefined : join(rt.home, 'computer-holds.json'), (...args) => rt.warn(...args), [...HANDOFF_REASONS, 'takeover'])
   /** @type {Map<string, {botId:string, sessionId:string, appKey?:string, abort:AbortController}>} callId -> in-flight call */
   const inFlight = new Map()
   /** @type {Set<{botId:string, sessionId:string, callId?:string, appKey?:string, abort:AbortController, waitingAsk?:boolean, activeAppKey?:string, activeForeground?:boolean}>} calls awaiting pre-execute consent, driver setup, or downstream pre-execute hooks */
@@ -3167,5 +3167,15 @@ export function install(rt) {
   }, 'ds-bot: computer use')
 
   // A team that already had the switch on mounts its provider as the plugin loads.
-  void rt.load().then(() => { if (enabled()) void ensureProvider() })
+  void rt.load().then(() => {
+    // A saved hold must name a Bot that exists. Not judged while the team cannot be written.
+    if (rt.readOnly?.() === undefined) {
+      for (const botId of [...holds.keys()]) {
+        if (rt.botOf(botId) !== undefined) continue
+        rt.warn('ds-bot: a saved hand-over names a Bot that is gone, dropped: %s', botId)
+        holds.delete(botId)
+      }
+    }
+    if (enabled()) void ensureProvider()
+  })
 }
