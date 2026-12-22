@@ -1,6 +1,6 @@
 // The hand-overs a Bot is waiting on. Kept on disk, so a restart does not drop
 // the card (and the person's only sign that the Bot is waiting).
-import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 // What the file may hand back. Anything else is logged and left out, never shown.
@@ -8,13 +8,37 @@ const usable = (botId, hold, reasons) => /^[\w-]{1,100}$/.test(botId)
   && reasons.includes(hold.reason)
   && typeof (hold.note ?? '') === 'string' && (hold.note ?? '').length <= 500
 
+const KEPT_FIELDS = ['id', 'by', 'reason', 'note', 'callId', 'at']
+const COPY_LINES = 50
+const COPY_BYTES = 64 * 1024
+
+// One line for a left-out card: known fields only, and no long values.
+const copyLine = (botId, hold) => JSON.stringify({
+  botId: String(botId).slice(0, 100),
+  hold: Object.fromEntries(KEPT_FIELDS
+    .filter(name => ['string', 'number'].includes(typeof hold?.[name]))
+    .map(name => [name, typeof hold[name] === 'string' ? hold[name].slice(0, 500) : hold[name]])),
+})
+
 export function persistedHolds(file, warn, reasons) {
   const holds = new Map()
   if (file === undefined) return holds
   // The next save drops a card that was left out, so a copy is kept to recover it from.
+  // Each card once, the newest last; the oldest go when the file is full.
   const keepCopy = (botId, hold) => {
     try {
-      appendFileSync(`${file}.left-out`, `${JSON.stringify({ botId, hold })}\n`)
+      const copy = `${file}.left-out`
+      let lines = []
+      try {
+        lines = readFileSync(copy, 'utf8').split('\n').filter(Boolean)
+      } catch (error) {
+        if (error?.code !== 'ENOENT') throw error
+      }
+      const line = copyLine(botId, hold)
+      if (lines.includes(line)) return
+      lines = [...lines, line].slice(-COPY_LINES)
+      while (lines.length > 1 && Buffer.byteLength(`${lines.join('\n')}\n`) > COPY_BYTES) lines.shift()
+      writeFileSync(copy, `${lines.join('\n')}\n`)
     } catch (error) {
       warn('ds-bot: a left-out hand-over could not be copied: %s', error)
     }
