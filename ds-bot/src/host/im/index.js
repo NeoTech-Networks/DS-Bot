@@ -4,7 +4,7 @@
 // routing, cards and the send queues. Only the dsh holding the team lock connects.
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { appendFile, chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { replaceFile, syncDirRequired } from '../files.js'
@@ -122,6 +122,9 @@ export function install(rt) {
         secretAsk: `${values.bot} needs the key ${values.name}: fill it on the computer or the phone app.`,
         viewShow: `${values.bot} shared a card: answer it on the computer or the phone app.`,
         answered: 'answered',
+        // [2026-12-21 local] A hand-over card is answered only in the app.
+        handoffAsk: `${values.bot} is waiting for you at the computer:\n\n${values.note}\n\nAnswer the card in DS Bot on the computer.`,
+        handoffClosed: 'no longer waiting',
         numbers: 'reply with the number',
         numbersMulti: 'reply with the numbers, separated by spaces',
         quoteEarlier: 'Replying to an earlier message:',
@@ -1448,6 +1451,18 @@ export function install(rt) {
     if (!queue.draining && queue.jobs.length === 1) void drain(conn, chatKey)
   }
   const failMessage = error => String(error?.message ?? error).slice(0, 300)
+  // [2026-12-21 local] One line per message that left, or did not, so "did it reach
+  // Telegram?" can be answered. No message text.
+  const DELIVERY_LOG_MAX = 2 * 1024 * 1024
+  const noteDelivery = (connId, chatKey, job, outcome, messageId) => {
+    const file = join(imDir, 'delivery.log')
+    const line = `${JSON.stringify({ at: new Date().toISOString(), conn: connId, chat: chatKey, outcome, ...(messageId === undefined ? {} : { messageId }), chars: typeof job.text === 'string' ? job.text.length : 0 })}\n`
+    void trackOutbound((async () => {
+      if ((await stat(file).catch(() => undefined))?.size > DELIVERY_LOG_MAX) await replaceFile(file, `${file}.1`)
+      await mkdir(imDir, { recursive: true })
+      await appendFile(file, line)
+    })().catch(() => {}))
+  }
   const retainFailed = (id, chatKey, job, errorText, insertBefore) => {
     const list = failedFor(id, chatKey)
     const idx = insertBefore !== undefined ? list.indexOf(insertBefore) : -1
@@ -1510,6 +1525,8 @@ export function install(rt) {
           const settled = queue.stoppedSend
           queue.stoppedSend = undefined
           const how = failClass(error)
+          noteDelivery(conn.id, chatKey, job, `${how}: ${failMessage(error)}`)
+          if (how === 'drop') rt.warn('ds-bot: im send to %s dropped, it may not have arrived: %s', chatKey, failMessage(error))
           if (runner.stopped || connections()[conn.id] === undefined) {
             queue.jobs.shift()
             const waiter = settled?.waiter
@@ -1563,6 +1580,7 @@ export function install(rt) {
         }
         queue.sending = false
         queue.jobs.shift()
+        noteDelivery(conn.id, chatKey, job, 'sent', sent?.messageId)
         // Failing to remember the message must not look like a failed send: it
         // would be retried and the chat would get the message twice.
         if (remembersSent) {
@@ -2955,6 +2973,21 @@ export function install(rt) {
     return main === undefined || main === botId ? own : listeners(conn, { botId: main })
   }
 
+  // The same holds the app's inbox lists (inbox.js): a Bot's own hand-over, computer or browser.
+  const openHandoffs = () => {
+    const list = []
+    for (const [botId, hold] of Object.entries(rt.computerLive?.()?.holds ?? {})) {
+      const legacyBotReason = typeof hold?.reason === 'string' && hold.reason !== '' && hold.reason !== 'takeover'
+      if (hold?.by !== 'bot' && hold?.fromBot !== true && hold?.callId === undefined && !legacyBotReason) continue
+      list.push({ cardKey: `h:${hold.id ?? botId}`, botId, note: String(hold.note || hold.reason || '') })
+    }
+    for (const [botId, hold] of Object.entries(rt.browserChannel?.holdSnapshot?.() ?? {})) {
+      if (hold?.callId === undefined) continue
+      list.push({ cardKey: `h:${hold.callId}`, botId, note: String(hold.note || hold.reason || '') })
+    }
+    return list
+  }
+
   const dispatchCards = async () => {
     if (rt.readOnly() !== undefined) return
     for (const conn of Object.values(connections())) {
@@ -3004,6 +3037,15 @@ export function install(rt) {
           flushHeld(botId)
           await sendCard(conn, cardKey, listeners(conn, { botId }), text('secretAsk', { bot: bot.name, name: request.name }))
         }
+      }
+      // [2026-12-21 local] A computer or browser hand-over ("Needs your confirmation")
+      // is answered only in the app, so the chat gets a notice of it. It never did,
+      // and Steve could not see that a Bot was waiting for him.
+      for (const { cardKey, botId, note } of openHandoffs()) {
+        const bot = rt.botOf(botId)
+        if (bot === undefined) continue
+        flushHeld(botId)
+        await sendCard(conn, cardKey, botCardTargets(conn, botId), text('handoffAsk', { bot: bot.name, note }))
       }
       // Simple views use buttons or numbers; forms use an explicit delivery code.
       for (const [sessionId, view] of Object.entries(state.views ?? {})) {
@@ -3091,13 +3133,15 @@ export function install(rt) {
       const openIds = new Set(Object.values(state.questions ?? {}).map(question => `q:${question.id}`))
       const openSecret = new Set(Object.values(state.secretRequests ?? {}).flat().filter(entry => entry.status === 'pending').map(entry => `s:${entry.id}`))
       const openViews = new Set(Object.values(state.views ?? {}).map(view => `v:${view.id}`))
+      const openHolds = new Set(openHandoffs().map(entry => entry.cardKey))
       const openApprovals = (rt.approvalsView?.() ?? []).map(entry => ({ entry, privacy: isPrivacyApprovalEntry(entry) }))
       const openCard = cardKey => cardKey.startsWith('q:') ? openIds.has(cardKey)
         : cardKey.startsWith('a:') ? openApprovals.some(({ entry, privacy }) => `a:${entry.id}` === cardKey && !privacy)
           : cardKey.startsWith('p:') ? openApprovals.some(({ entry, privacy }) => `p:${entry.id}` === cardKey && privacy)
             : cardKey.startsWith('s:') ? openSecret.has(cardKey)
               : cardKey.startsWith('v:') ? openViews.has(cardKey)
-                : cardKey.startsWith('l:') ? learningOpen(cardKey.slice(2)) : false
+                : cardKey.startsWith('h:') ? openHolds.has(cardKey)
+                  : cardKey.startsWith('l:') ? learningOpen(cardKey.slice(2)) : false
       for (const [cardKey, entries] of Object.entries(data.cards)) {
         for (const entry of entries) {
           if (isLegacyPrivacyCard(cardKey) && entry.text !== undefined) {
@@ -3108,7 +3152,7 @@ export function install(rt) {
         if (openCard(cardKey)) continue
         for (const entry of entries) {
           if (entry.answer === undefined) {
-            entry.answer = text('answered')
+            entry.answer = text(cardKey.startsWith('h:') ? 'handoffClosed' : 'answered')
             touched = true
           }
         }
@@ -5003,6 +5047,8 @@ export function install(rt) {
       const held = bookends.get(session.id)
       bookends.delete(session.id)
       if (held !== undefined) sendHeld(held)
+      // A browser hand-over does not announce itself to the inbox, so look once the turn ends.
+      if (openHandoffs().length > 0) void trackOutbound(diffCards().then(settleGone).catch(() => {}))
     }
   })
 

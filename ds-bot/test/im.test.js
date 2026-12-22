@@ -1382,6 +1382,26 @@ test('a pending secret request sends text without buttons', async (t) => {
   assert.equal(card.buttons, undefined)
 })
 
+test('a hand-over to the computer sends one notice, and it settles when the hold goes', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  await pairedChat(s)
+  let holds = { a: { id: 'h1', by: 'bot', surface: 'computer', note: 'Press Send once in Monday.' } }
+  s.rt.computerLive = () => ({ holds })
+  await s.rt.save()
+  await s.flush()
+  await s.rt.save()
+  await s.flush()
+  const notices = s.fake.sent.filter(message => /Press Send once in Monday\./.test(message.text))
+  assert.equal(notices.length, 1)
+  assert.match(notices[0].text, /waiting for you at the computer/)
+  assert.equal(notices[0].buttons, undefined)
+  holds = {}
+  await s.rt.save()
+  await s.flush()
+  assert.equal(s.fake.sent.filter(message => /Press Send once/.test(message.text)).length, 1)
+})
+
 const PICK_VIEW = { id: 'v1', title: 'Ship it?', view: { type: 'stack', children: [{ type: 'text', text: 'The build is green.' }, { type: 'options', id: 'pick', options: [{ label: 'Ship' }, { label: 'Hold', description: 'wait a day' }] }] } }
 const pairedChat = async (s) => {
   const conn = await add(s)
