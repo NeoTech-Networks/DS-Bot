@@ -970,7 +970,7 @@ test('computer_handoff: the hold answers done, skip and takeover', async (t) => 
 
 test('a hand-over is still waiting after a restart, and an answered one stays answered', async (t) => {
   const { writeFileSync, readFileSync } = process.getBuiltinModule('node:fs')
-  const { ctx, home, rt } = setup()
+  const { ctx, home } = setup()
   const contexts = [ctx]
   t.after(async () => { for (const each of contexts) await each.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
   const restart = () => {
