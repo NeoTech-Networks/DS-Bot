@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
+import { persistedHolds } from '../src/host/computer/holds.js'
 import { fakeContext } from './fake-ctx.js'
 import { BlockAssembler } from '@deepseek-ai/dsh-llm'
 import { restoreReleasedV4Artifact } from '@deepseek-ai/dsh-session-format-v3-to-v4'
@@ -1012,6 +1013,29 @@ test('a saved hand-over that is not usable is left out, and a gone Bot is droppe
   await rt.load()
   await new Promise(resolve => setTimeout(resolve, 50))
   assert.deepEqual(Object.keys(rt.computerLive().holds), ['w1'])
+  const kept = readFileSync(join(home, 'computer-holds.json.left-out'), 'utf8').trim().split('\n').map(line => JSON.parse(line).botId)
+  assert.deepEqual(kept.sort(), ['nobody', 'w2', 'w3'])
+  assert.doesNotMatch(JSON.stringify(rt.computerLive()), /nobody/)
+})
+
+test('a left-out hand-over is copied once, trimmed, and the copy stays bounded', (t) => {
+  const { writeFileSync, existsSync } = process.getBuiltinModule('node:fs')
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-holds-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const file = join(home, 'computer-holds.json')
+  const copies = () => readFileSync(`${file}.left-out`, 'utf8').trim().split('\n')
+  const bad = { by: 'bot', fromBot: true, reason: 'made-up', note: 'x'.repeat(5000), secretThing: 'y', callId: 'c1' }
+  writeFileSync(file, JSON.stringify({ w2: bad }))
+  for (let i = 0; i < 3; i += 1) persistedHolds(file, () => {}, ['login'])
+  assert.equal(copies().length, 1)
+  const kept = JSON.parse(copies()[0]).hold
+  assert.equal(kept.note.length, 500)
+  assert.equal(kept.secretThing, undefined)
+  writeFileSync(file, JSON.stringify(Object.fromEntries(Array.from({ length: 80 }, (_, i) => [`b${i}`, bad]))))
+  persistedHolds(file, () => {}, ['login'])
+  assert.equal(copies().length, 50)
+  assert.equal(JSON.parse(copies().at(-1)).botId, 'b79')
+  assert.ok(existsSync(file))
 })
 
 test('a damaged hand-over file is reported and does not stop the start', async (t) => {
