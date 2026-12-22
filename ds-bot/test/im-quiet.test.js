@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { asksToReachSteve, classifySource, needsSteve } from '../src/host/im/quiet.js'
+import { asksToReachSteve, classifySource, messageText, needsSteve } from '../src/host/im/quiet.js'
 
 // The shapes of a week of turns on the Telegram bots (12-21 replay).
 test('only an order from the quiet key that does not ask for Steve is quiet', () => {
@@ -32,4 +32,10 @@ test('an answer that needs Steve is recognised', () => {
     assert.equal(needsSteve(text), true, text)
   }
   assert.equal(needsSteve('RESULT: done - nothing else'), false)
+})
+
+test('message content may be a string, a list of blocks or nothing', () => {
+  assert.equal(messageText('tell Steve'), 'tell Steve')
+  assert.equal(messageText([{ type: 'text', text: 'a' }, { type: 'image' }, { type: 'text', text: 'b' }]), 'a  b')
+  for (const content of [undefined, null, 7, { text: 'x' }]) assert.equal(messageText(content), '')
 })

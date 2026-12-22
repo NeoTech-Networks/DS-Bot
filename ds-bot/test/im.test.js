@@ -1471,6 +1471,20 @@ test('an answer to a quiet API order stays off the chat, and everything unclear 
   assert.match(await early(), /Wrapping up/)
   assert.match(await run(order, 'Half done.', { reason: { kind: 'error' } }), /Half done/)
   assert.match(await run(order, 'Answering you.', { joins: ['im:telegram:x', 'what is up?'] }), /Answering you/)
+  // String content is read like blocks: quiet, unless it asks for the user.
+  const plain = async (content, answer) => {
+    const before = s.fake.sent.length
+    s.emitEvent('a', 'turn/start', { turn: 1 })
+    s.emitEvent('a', 'user/message', { source: { kind: 'user', rpcId: 'api:k1:s' }, content })
+    s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: answer }] } })
+    s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+    await s.rt.imWhenIdle()
+    return s.fake.sent.slice(before).map(message => message.text).join(' ')
+  }
+  assert.equal(await plain('Check the list.', 'String order answer.'), '')
+  assert.match(await plain('Tell Steve the count.', 'Seventeen.'), /Seventeen/)
+  // An error while judging sends instead of throwing.
+  assert.match(await plain([{ get text() { throw new Error('forced') } }], 'Judged badly.'), /Judged badly/)
   writeFileSync(join(s.home, 'im', 'quiet.json'), JSON.stringify({ enabled: false }))
   assert.match(await run(order, 'Filter is off.'), /Filter is off/)
 })

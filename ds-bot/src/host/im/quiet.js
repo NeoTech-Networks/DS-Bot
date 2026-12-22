@@ -19,6 +19,10 @@ export function asksToReachSteve(text) {
   return [...text.matchAll(ASKS)].some(match => !NEGATED.test(text.slice(Math.max(0, match.index - 30), match.index)))
 }
 
+// A message's content is a string or a list of blocks.
+export const messageText = content => typeof content === 'string' ? content
+  : Array.isArray(content) ? content.map(block => block?.text ?? '').join(' ') : ''
+
 // 'quiet', or why this message keeps the turn's answer going to the chat.
 export function classifySource(source, text, keyIds) {
   const rpcId = source?.rpcId

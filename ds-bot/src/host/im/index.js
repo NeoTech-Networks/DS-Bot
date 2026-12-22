@@ -19,7 +19,7 @@ import { resolveOutboundFile } from './outbound-files.js'
 import { adapters } from './platforms/index.js'
 import { boundedFetch } from './platforms/media.js'
 import { imViewChoices } from './view-choices.js'
-import { classifySource, needsSteve, quietKeyIds } from './quiet.js'
+import { classifySource, messageText, needsSteve, quietKeyIds } from './quiet.js'
 import { imViewFormText, isLegacyImViewFormAnswer, parseImViewForm } from './view-form.js'
 import { optionDescriptions, viewImText } from './view-text.js'
 
@@ -4849,10 +4849,16 @@ export function install(rt) {
   const hearQuiet = (sessionId, data) => {
     const source = data?.source
     if (isContextOnlySource(source) || isHookContext(source)) return
-    const text = (data?.content ?? []).map(block => block?.text ?? '').join(' ')
     const turn = quiet.get(sessionId) ?? { loud: false, held: [] }
     quiet.set(sessionId, turn)
-    if (!turn.loud && classifySource(source, text, quietKeyIds(rt.home)) !== 'quiet') {
+    if (turn.loud) return
+    let verdict
+    try {
+      verdict = classifySource(source, messageText(data?.content), quietKeyIds(rt.home))
+    } catch (error) {
+      rt.warn('ds-bot: im could not judge a message, so its answer is sent: %s', failMessage(error))
+    }
+    if (verdict !== 'quiet') {
       turn.loud = true
       releaseQuiet(sessionId)
     }
