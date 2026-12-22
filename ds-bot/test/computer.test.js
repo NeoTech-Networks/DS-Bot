@@ -968,6 +968,44 @@ test('computer_handoff: the hold answers done, skip and takeover', async (t) => 
   assert.equal(rt.computerLive().holds?.w1?.fromBot, undefined)
 })
 
+test('a hand-over is still waiting after a restart, and an answered one stays answered', async (t) => {
+  const { writeFileSync, readFileSync } = process.getBuiltinModule('node:fs')
+  const { ctx, home } = setup()
+  const contexts = [ctx]
+  t.after(async () => { for (const each of contexts) await each.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  const restart = () => {
+    const next = fakeContext({ services: {} })
+    contexts.push(next)
+    return { ctx: next, rt: createRuntime(next, { home }) }
+  }
+  const file = join(home, 'computer-holds.json')
+  writeFileSync(file, JSON.stringify({
+    w1: { id: 'h1', by: 'bot', fromBot: true, surface: 'computer', reason: 'confirm', note: 'Send it once.', at: 1 },
+    w2: { id: 'h2', by: 'user', surface: 'computer', reason: 'takeover', note: 'mine', at: 2 },
+  }))
+  const second = restart()
+  assert.equal(second.rt.computerLive().holds.w1.note, 'Send it once.')
+  assert.equal(second.rt.computerLive().holds.w2, undefined, 'a plain takeover does not come back')
+  assert.equal(second.rt.isComputerBusy('w1'), true)
+  second.ctx.sessions = { flush: async () => {} }
+  second.rt.resolveAgent = async () => ({ followup: () => {}, session: { id: 'w1' } })
+  second.rt.chatOf = () => 'w1'
+  await second.rt.load()
+  await second.rt.computerEndpoint('hold-answer', { botId: 'w1', outcome: 'done' })
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), {})
+  assert.equal(restart().rt.computerLive().holds.w1, undefined)
+})
+
+test('a damaged hand-over file is reported and does not stop the start', async (t) => {
+  const { writeFileSync } = process.getBuiltinModule('node:fs')
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-computer-'))
+  writeFileSync(join(home, 'computer-holds.json'), '{not json')
+  const ctx = fakeContext({ services: {} })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  const rt = createRuntime(ctx, { home })
+  assert.deepEqual(rt.computerLive().holds, {})
+})
+
 test('a cua call DS Bot never decided asks by card instead of saying revoked', async (t) => {
   const { ctx, home, rt } = setup()
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
