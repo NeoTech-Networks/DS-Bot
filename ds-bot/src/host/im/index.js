@@ -123,7 +123,7 @@ export function install(rt) {
         viewShow: `${values.bot} shared a card: answer it on the computer or the phone app.`,
         answered: 'answered',
         // [2026-12-21 local] A hand-over card is answered only in the app.
-        handoffAsk: `${values.bot} is waiting for you at the computer:\n\n${values.note}\n\nAnswer the card in DS Bot on the computer.`,
+        handoffAsk: `${values.bot} is waiting for you at the computer:\n\n${values.note}\n\n${values.raised}Answer the card in DS Bot on the computer.`,
         handoffClosed: 'no longer waiting',
         numbers: 'reply with the number',
         numbersMulti: 'reply with the numbers, separated by spaces',
@@ -1454,9 +1454,13 @@ export function install(rt) {
   // [2026-12-21 local] One line per message that left, or did not, so "did it reach
   // Telegram?" can be answered. No message text.
   const DELIVERY_LOG_MAX = 2 * 1024 * 1024
+  // A send error can quote the Bot API URL, which holds the token.
+  const scrubSecrets = value => value
+    .replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, '[url]')
+    .replace(/(?:bot)?\d{5,}:[A-Za-z0-9_-]{20,}/g, '[token]')
   const noteDelivery = (connId, chatKey, job, outcome, messageId) => {
     const file = join(imDir, 'delivery.log')
-    const line = `${JSON.stringify({ at: new Date().toISOString(), conn: connId, chat: chatKey, outcome, ...(messageId === undefined ? {} : { messageId }), chars: typeof job.text === 'string' ? job.text.length : 0 })}\n`
+    const line = `${JSON.stringify({ at: new Date().toISOString(), conn: connId, chat: chatKey, outcome: scrubSecrets(outcome).slice(0, 300), ...(messageId === undefined ? {} : { messageId }), chars: typeof job.text === 'string' ? job.text.length : 0 })}\n`
     void trackOutbound((async () => {
       if ((await stat(file).catch(() => undefined))?.size > DELIVERY_LOG_MAX) await replaceFile(file, `${file}.1`)
       await mkdir(imDir, { recursive: true })
@@ -1525,8 +1529,8 @@ export function install(rt) {
           const settled = queue.stoppedSend
           queue.stoppedSend = undefined
           const how = failClass(error)
-          noteDelivery(conn.id, chatKey, job, `${how}: ${failMessage(error)}`)
-          if (how === 'drop') rt.warn('ds-bot: im send to %s dropped, it may not have arrived: %s', chatKey, failMessage(error))
+          noteDelivery(conn.id, chatKey, job, `${how}: ${String(error?.message ?? error)}`)
+          if (how === 'drop') rt.warn('ds-bot: im send to %s dropped, it may not have arrived: %s', chatKey, scrubSecrets(failMessage(error)))
           if (runner.stopped || connections()[conn.id] === undefined) {
             queue.jobs.shift()
             const waiter = settled?.waiter
@@ -2976,6 +2980,9 @@ export function install(rt) {
   // The same holds the app's inbox lists (inbox.js): a Bot's own hand-over, computer or browser.
   // undefined when they cannot be read: that must not stop the other cards, or
   // mark a sent notice as over.
+  // A card restored after a restart can be days old, so the notice says when it was raised.
+  const raisedLine = at => Number.isFinite(at)
+    ? `Raised ${new Date(at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}.\n\n` : ''
   const openHandoffs = () => {
     try { return readHandoffs() } catch (error) {
       rt.warn('ds-bot: im could not read the hand-overs: %s', failMessage(error))
@@ -2988,11 +2995,11 @@ export function install(rt) {
       const legacyBotReason = typeof hold?.reason === 'string' && hold.reason !== '' && hold.reason !== 'takeover'
       if (hold?.by !== 'bot' && hold?.fromBot !== true && hold?.callId === undefined && !legacyBotReason) continue
       // Never the Bot id alone: its next hold would look already announced.
-      list.push({ cardKey: `h:${hold.id ?? hold.callId ?? `${botId}:${hold.at ?? createHash('sha256').update(String(hold.note || hold.reason || '')).digest('hex').slice(0, 16)}`}`, botId, note: String(hold.note || hold.reason || '') })
+      list.push({ at: hold.at, cardKey: `h:${hold.id ?? hold.callId ?? `${botId}:${hold.at ?? createHash('sha256').update(String(hold.note || hold.reason || '')).digest('hex').slice(0, 16)}`}`, botId, note: String(hold.note || hold.reason || '') })
     }
     for (const [botId, hold] of Object.entries(rt.browserChannel?.holdSnapshot?.() ?? {})) {
       if (hold?.callId === undefined) continue
-      list.push({ cardKey: `h:${hold.callId}`, botId, note: String(hold.note || hold.reason || '') })
+      list.push({ at: hold.at, cardKey: `h:${hold.callId}`, botId, note: String(hold.note || hold.reason || '') })
     }
     return list
   }
@@ -3050,11 +3057,11 @@ export function install(rt) {
       // [2026-12-21 local] A computer or browser hand-over ("Needs your confirmation")
       // is answered only in the app, so the chat gets a notice of it. It never did,
       // and Steve could not see that a Bot was waiting for him.
-      for (const { cardKey, botId, note } of openHandoffs() ?? []) {
+      for (const { cardKey, botId, note, at } of openHandoffs() ?? []) {
         const bot = rt.botOf(botId)
         if (bot === undefined) continue
         flushHeld(botId)
-        await sendCard(conn, cardKey, botCardTargets(conn, botId), text('handoffAsk', { bot: bot.name, note }))
+        await sendCard(conn, cardKey, botCardTargets(conn, botId), text('handoffAsk', { bot: bot.name, note, raised: raisedLine(at) }))
       }
       // Simple views use buttons or numbers; forms use an explicit delivery code.
       for (const [sessionId, view] of Object.entries(state.views ?? {})) {

@@ -996,6 +996,24 @@ test('a hand-over is still waiting after a restart, and an answered one stays an
   assert.equal(restart().rt.computerLive().holds.w1, undefined)
 })
 
+test('a saved hand-over that is not usable is left out, and a gone Bot is dropped', async (t) => {
+  const { writeFileSync } = process.getBuiltinModule('node:fs')
+  const { ctx, home } = setup()
+  const next = fakeContext({ services: {} })
+  t.after(async () => { await next.dispose(); await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  const good = { by: 'bot', fromBot: true, reason: 'login', note: 'sign in', at: 1 }
+  writeFileSync(join(home, 'computer-holds.json'), JSON.stringify({
+    w1: good,
+    w2: { ...good, reason: 'made-up' },
+    w3: { ...good, note: 'x'.repeat(501) },
+    nobody: good,
+  }))
+  const rt = createRuntime(next, { home })
+  await rt.load()
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.deepEqual(Object.keys(rt.computerLive().holds), ['w1'])
+})
+
 test('a damaged hand-over file is reported and does not stop the start', async (t) => {
   const { writeFileSync } = process.getBuiltinModule('node:fs')
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-computer-'))

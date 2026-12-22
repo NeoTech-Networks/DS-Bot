@@ -3719,6 +3719,7 @@ var init_zh = __esm({
       "Needs your confirmation": "需要你确认",
       "Help needed on the computer": "需要你在电脑上帮忙",
       "You control the computer": "你在操控电脑",
+      "Raised {when}": "发起时间：{when}",
       "{name} · foreground": "{name} · 前台",
       "{name} waits for the computer": "{name} 等你停手",
       "Allow agents to choose models for subagents": "允许 Agent 为子代理选择模型",
@@ -6718,6 +6719,7 @@ var init_ja = __esm({
       "Needs your confirmation": "確認が必要です",
       "Help needed on the computer": "コンピュータでの手助けが必要です",
       "You control the computer": "あなたがコンピュータを操作中",
+      "Raised {when}": "作成日時: {when}",
       "{name} · foreground": "{name} · フォアグラウンド",
       "{name} waits for the computer": "{name} があなたの操作完了を待っています",
       // DeepSeek services
@@ -11333,6 +11335,7 @@ var init_ko = __esm({
       "Needs your confirmation": "사용자 확인 필요",
       "Help needed on the computer": "컴퓨터에서 도움 필요",
       "You control the computer": "사용자가 컴퓨터를 제어 중입니다",
+      "Raised {when}": "생성: {when}",
       "{name} · foreground": "{name} · 포그라운드",
       "{name} waits for the computer": "{name}이(가) 사용자 조작을 기다리는 중",
       // DeepSeek services
@@ -15949,6 +15952,7 @@ var init_es = __esm({
       "Needs your confirmation": "Requiere tu confirmación",
       "Help needed on the computer": "Se necesita ayuda en el ordenador",
       "You control the computer": "Tú controlas el ordenador",
+      "Raised {when}": "Creada: {when}",
       "{name} · foreground": "{name} · primer plano",
       "{name} waits for the computer": "{name} espera el ordenador",
       // DeepSeek services
@@ -20521,6 +20525,7 @@ var init_fr = __esm({
       "Needs your confirmation": "Nécessite votre confirmation",
       "Help needed on the computer": "Aide requise sur l’ordinateur",
       "You control the computer": "Vous contrôlez l’ordinateur",
+      "Raised {when}": "Créée : {when}",
       "{name} · foreground": "{name} · premier plan",
       "{name} waits for the computer": "{name} attend que l’ordinateur soit libre",
       // DeepSeek services
@@ -25136,6 +25141,7 @@ var init_de = __esm({
       "Needs your confirmation": "Bestätigung erforderlich",
       "Help needed on the computer": "Hilfe am Computer benötigt",
       "You control the computer": "Du steuerst den Computer",
+      "Raised {when}": "Angelegt: {when}",
       "{name} · foreground": "{name} · Vordergrund",
       "{name} waits for the computer": "{name} wartet, bis du fertig bist",
       // DeepSeek services
@@ -51958,12 +51964,20 @@ function PendingComputerHandoff({ sessionId, bot, hold, actions, inline }) {
     onPointerDownCapture: keep,
     title: handoffTitle(hold),
     detail: hold.note || null,
-    headMeta: taken ? (0, import_react24.createElement)(
-      "div",
-      { className: "bt-handoff-state", role: "status" },
-      (0, import_react24.createElement)("span", { className: "bt-handoff-dot", "aria-hidden": true }),
-      t("You control the computer")
-    ) : null,
+    headMeta: [
+      // A card kept through a restart can be days old.
+      Number.isFinite(hold.at) ? (0, import_react24.createElement)(
+        "div",
+        { key: "raised", className: "bt-handoff-site" },
+        t("Raised {when}", { when: new Date(hold.at).toLocaleString(dateLocale(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) })
+      ) : null,
+      taken ? (0, import_react24.createElement)(
+        "div",
+        { key: "state", className: "bt-handoff-state", role: "status" },
+        (0, import_react24.createElement)("span", { className: "bt-handoff-dot", "aria-hidden": true }),
+        t("You control the computer")
+      ) : null
+    ],
     buttons: [
       { key: "skip", label: t("Skip"), variant: "secondary", disabled: busy, onClick: () => answer("skip") },
       taken ? null : { key: "takeover", label: t("Take over"), variant: "secondary", disabled: busy, onClick: takeOver },

@@ -3,13 +3,20 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 
-export function persistedHolds(file, warn) {
+// What the file may hand back. Anything else is logged and left out, never shown.
+const usable = (botId, hold, reasons) => /^[\w-]{1,100}$/.test(botId)
+  && reasons.includes(hold.reason)
+  && typeof (hold.note ?? '') === 'string' && (hold.note ?? '').length <= 500
+
+export function persistedHolds(file, warn, reasons) {
   const holds = new Map()
   if (file === undefined) return holds
   try {
     for (const [botId, hold] of Object.entries(JSON.parse(readFileSync(file, 'utf8')))) {
       // Only a Bot's own hand-over: a plain takeover must not stay on after a restart.
-      if (hold?.by === 'bot' || hold?.fromBot === true) holds.set(botId, hold)
+      if (hold?.by !== 'bot' && hold?.fromBot !== true) continue
+      if (usable(botId, hold, reasons)) holds.set(botId, hold)
+      else warn('ds-bot: a saved hand-over for %s was not usable and was left out', String(botId).slice(0, 100))
     }
   } catch (error) {
     if (error?.code !== 'ENOENT') warn('ds-bot: the waiting hand-overs could not be brought back: %s', error)

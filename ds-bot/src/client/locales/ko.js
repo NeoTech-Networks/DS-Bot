@@ -2568,6 +2568,7 @@ export const KO = {
   'Needs your confirmation': '사용자 확인 필요',
   'Help needed on the computer': '컴퓨터에서 도움 필요',
   'You control the computer': '사용자가 컴퓨터를 제어 중입니다',
+  'Raised {when}': '생성: {when}',
   '{name} · foreground': '{name} · 포그라운드',
   '{name} waits for the computer': '{name}이(가) 사용자 조작을 기다리는 중',
 
