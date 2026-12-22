@@ -4,11 +4,13 @@
 // indicator, and take-over/hand-back.
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { dshVersion } from '../diagnostics.js'
 import { LEGACY_EXECUTABLES, LEGACY_NAME } from '../legacy.mjs'
 import { classify, isComputerTool, levelAllows, LEVELS, DRIVER_GLOBAL, DRIVER_LISTINGS, DRIVER_REFUSED } from './catalog.js'
+import { persistedHolds } from './holds.js'
 import { createLeases } from './leases.js'
 import { prepareComputerHelper } from './mac-helper.js'
 import { REPLY_KIND, SOURCE_KIND } from '../constants.js'
@@ -175,7 +177,7 @@ export function install(rt) {
   /** @type {Map<string, Map<string, Set<string>>>} sessionId -> windowKey -> Set<`token:${t}`> */
   const windowTokens = new Map()
   /** @type {Map<string, {by:string, reason:string, note:string, callId?:string, surface:'computer'}>} */
-  const holds = new Map()
+  const holds = persistedHolds(rt.home === undefined ? undefined : join(rt.home, 'computer-holds.json'), (...args) => rt.warn(...args))
   /** @type {Map<string, {botId:string, sessionId:string, appKey?:string, abort:AbortController}>} callId -> in-flight call */
   const inFlight = new Map()
   /** @type {Set<{botId:string, sessionId:string, callId?:string, appKey?:string, abort:AbortController, waitingAsk?:boolean, activeAppKey?:string, activeForeground?:boolean}>} calls awaiting pre-execute consent, driver setup, or downstream pre-execute hooks */
@@ -542,6 +544,10 @@ export function install(rt) {
     let entry = control.get(botId)
     if (entry === undefined) control.set(botId, entry = { state: 'idle', steps: [], allowForegroundUntil: 0 })
     return entry
+  }
+  // Holds brought back from disk block and show as they did before the restart.
+  for (const [botId, hold] of holds) {
+    Object.assign(controlOf(botId), hold.by === 'user' ? { state: 'user' } : { state: 'waiting', waitingFor: 'handoff' })
   }
   // After a stop, takeover, answer, or turn end, a Bot goes idle again only once it
   // holds nothing and waits for nothing.
