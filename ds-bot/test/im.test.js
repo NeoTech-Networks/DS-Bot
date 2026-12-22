@@ -1485,6 +1485,26 @@ test('an answer to a quiet API order stays off the chat, and everything unclear 
   assert.match(await plain('Tell Steve the count.', 'Seventeen.'), /Seventeen/)
   // An error while judging sends instead of throwing.
   assert.match(await plain([{ get text() { throw new Error('forced') } }], 'Judged badly.'), /Judged badly/)
+  // A background job's notice: its own turn's job stays quiet, anything else sends.
+  const jobbed = async ({ first = order, started = 'bash-1', done = 'bash-1', joins, answer }) => {
+    const before = s.fake.sent.length
+    s.emitEvent('a', 'turn/start', { turn: 1 })
+    if (first !== null) user(...first)
+    if (started !== null) s.emitEvent('a', 'job/registered', { jobId: started, owner: 'a' })
+    s.emitEvent('a', 'user/message', { source: { kind: 'tool-jobs' }, content: [{ type: 'text', text: `background job ${done} finished` }] })
+    if (joins !== undefined) user(...joins)
+    s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: answer }] } })
+    s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+    await s.rt.imWhenIdle()
+    return s.fake.sent.slice(before).map(message => message.text).join(' ')
+  }
+  assert.equal(await jobbed({ answer: 'Own job done.' }), '')
+  assert.match(await jobbed({ done: 'bash-9', answer: 'Another job.' }), /Another job/)
+  assert.match(await jobbed({ first: null, started: null, answer: 'Job alone.' }), /Job alone/)
+  assert.match(await jobbed({ joins: ['im:telegram:x', 'what is up?'], answer: 'Steve joined.' }), /Steve joined/)
+  assert.match(await jobbed({ answer: 'RESULT: blocked - no access.' }), /no access/)
+  assert.match(await jobbed({ answer: 'This is stuck.' }), /stuck/)
+  assert.match(await jobbed({ first: ['api:k1:j', 'Count. [for-steve]'], answer: 'Eighteen.' }), /Eighteen/)
   writeFileSync(join(s.home, 'im', 'quiet.json'), JSON.stringify({ enabled: false }))
   assert.match(await run(order, 'Filter is off.'), /Filter is off/)
 })
