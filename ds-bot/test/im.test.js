@@ -1402,6 +1402,35 @@ test('a hand-over to the computer sends one notice, and it settles when the hold
   assert.equal(s.fake.sent.filter(message => /Press Send once/.test(message.text)).length, 1)
 })
 
+test('a second hand-over without an id is announced too', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  await pairedChat(s)
+  let holds = { a: { by: 'bot', note: 'Sign in to the bank.', at: 1 } }
+  s.rt.computerLive = () => ({ holds })
+  await s.rt.save()
+  await s.flush()
+  holds = { a: { by: 'bot', note: 'Sign in to the bank.', at: 2 } }
+  await s.rt.save()
+  await s.flush()
+  assert.equal(s.fake.sent.filter(message => /Sign in to the bank\./.test(message.text)).length, 2)
+})
+
+test('unreadable hand-overs do not stop the other cards or close a notice', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  await pairedChat(s)
+  const warnings = []
+  const warn = s.rt.warn
+  s.rt.warn = (...args) => { warnings.push(args.join(' ')); warn?.(...args) }
+  s.rt.computerLive = () => { throw new Error('computer is gone') }
+  s.rt.state.views = { a: structuredClone(PICK_VIEW) }
+  await s.rt.save()
+  await s.flush()
+  assert.ok(s.fake.sent.some(message => /The build is green\./.test(message.text)), 'the view card still went out')
+  assert.ok(warnings.some(line => /could not read the hand-overs/.test(line)))
+})
+
 const PICK_VIEW = { id: 'v1', title: 'Ship it?', view: { type: 'stack', children: [{ type: 'text', text: 'The build is green.' }, { type: 'options', id: 'pick', options: [{ label: 'Ship' }, { label: 'Hold', description: 'wait a day' }] }] } }
 const pairedChat = async (s) => {
   const conn = await add(s)

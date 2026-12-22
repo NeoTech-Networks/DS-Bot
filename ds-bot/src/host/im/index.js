@@ -2974,12 +2974,21 @@ export function install(rt) {
   }
 
   // The same holds the app's inbox lists (inbox.js): a Bot's own hand-over, computer or browser.
+  // undefined when they cannot be read: that must not stop the other cards, or
+  // mark a sent notice as over.
   const openHandoffs = () => {
+    try { return readHandoffs() } catch (error) {
+      rt.warn('ds-bot: im could not read the hand-overs: %s', failMessage(error))
+      return undefined
+    }
+  }
+  const readHandoffs = () => {
     const list = []
     for (const [botId, hold] of Object.entries(rt.computerLive?.()?.holds ?? {})) {
       const legacyBotReason = typeof hold?.reason === 'string' && hold.reason !== '' && hold.reason !== 'takeover'
       if (hold?.by !== 'bot' && hold?.fromBot !== true && hold?.callId === undefined && !legacyBotReason) continue
-      list.push({ cardKey: `h:${hold.id ?? botId}`, botId, note: String(hold.note || hold.reason || '') })
+      // Never the Bot id alone: its next hold would look already announced.
+      list.push({ cardKey: `h:${hold.id ?? hold.callId ?? `${botId}:${hold.at ?? createHash('sha256').update(String(hold.note || hold.reason || '')).digest('hex').slice(0, 16)}`}`, botId, note: String(hold.note || hold.reason || '') })
     }
     for (const [botId, hold] of Object.entries(rt.browserChannel?.holdSnapshot?.() ?? {})) {
       if (hold?.callId === undefined) continue
@@ -3041,7 +3050,7 @@ export function install(rt) {
       // [2026-12-21 local] A computer or browser hand-over ("Needs your confirmation")
       // is answered only in the app, so the chat gets a notice of it. It never did,
       // and Steve could not see that a Bot was waiting for him.
-      for (const { cardKey, botId, note } of openHandoffs()) {
+      for (const { cardKey, botId, note } of openHandoffs() ?? []) {
         const bot = rt.botOf(botId)
         if (bot === undefined) continue
         flushHeld(botId)
@@ -3133,14 +3142,15 @@ export function install(rt) {
       const openIds = new Set(Object.values(state.questions ?? {}).map(question => `q:${question.id}`))
       const openSecret = new Set(Object.values(state.secretRequests ?? {}).flat().filter(entry => entry.status === 'pending').map(entry => `s:${entry.id}`))
       const openViews = new Set(Object.values(state.views ?? {}).map(view => `v:${view.id}`))
-      const openHolds = new Set(openHandoffs().map(entry => entry.cardKey))
+      const holds = openHandoffs()
+      const openHolds = holds && new Set(holds.map(entry => entry.cardKey))
       const openApprovals = (rt.approvalsView?.() ?? []).map(entry => ({ entry, privacy: isPrivacyApprovalEntry(entry) }))
       const openCard = cardKey => cardKey.startsWith('q:') ? openIds.has(cardKey)
         : cardKey.startsWith('a:') ? openApprovals.some(({ entry, privacy }) => `a:${entry.id}` === cardKey && !privacy)
           : cardKey.startsWith('p:') ? openApprovals.some(({ entry, privacy }) => `p:${entry.id}` === cardKey && privacy)
             : cardKey.startsWith('s:') ? openSecret.has(cardKey)
               : cardKey.startsWith('v:') ? openViews.has(cardKey)
-                : cardKey.startsWith('h:') ? openHolds.has(cardKey)
+                : cardKey.startsWith('h:') ? openHolds?.has(cardKey) ?? true
                   : cardKey.startsWith('l:') ? learningOpen(cardKey.slice(2)) : false
       for (const [cardKey, entries] of Object.entries(data.cards)) {
         for (const entry of entries) {
@@ -5048,7 +5058,7 @@ export function install(rt) {
       bookends.delete(session.id)
       if (held !== undefined) sendHeld(held)
       // A browser hand-over does not announce itself to the inbox, so look once the turn ends.
-      if (openHandoffs().length > 0) void trackOutbound(diffCards().then(settleGone).catch(() => {}))
+      if ((openHandoffs()?.length ?? 0) > 0) void trackOutbound(diffCards().then(settleGone).catch(() => {}))
     }
   })
 
