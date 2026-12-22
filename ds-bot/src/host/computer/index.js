@@ -3173,7 +3173,8 @@ export function install(rt) {
       for (const botId of [...holds.keys()]) {
         if (rt.botOf(botId) !== undefined) continue
         rt.warn('ds-bot: a saved hand-over names a Bot that is gone, dropped: %s', botId)
-        holds.delete(botId)
+        holds.drop(botId)
+        control.delete(botId) // or it shows as waiting until the next restart
       }
     }
     if (enabled()) void ensureProvider()

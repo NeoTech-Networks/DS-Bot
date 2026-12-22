@@ -1012,6 +1012,9 @@ test('a saved hand-over that is not usable is left out, and a gone Bot is droppe
   await rt.load()
   await new Promise(resolve => setTimeout(resolve, 50))
   assert.deepEqual(Object.keys(rt.computerLive().holds), ['w1'])
+  const kept = readFileSync(join(home, 'computer-holds.json.left-out'), 'utf8').trim().split('\n').map(line => JSON.parse(line).botId)
+  assert.deepEqual(kept.sort(), ['nobody', 'w2', 'w3'])
+  assert.doesNotMatch(JSON.stringify(rt.computerLive()), /nobody/)
 })
 
 test('a damaged hand-over file is reported and does not stop the start', async (t) => {
