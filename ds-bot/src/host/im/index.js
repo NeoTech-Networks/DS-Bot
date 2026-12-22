@@ -19,6 +19,7 @@ import { resolveOutboundFile } from './outbound-files.js'
 import { adapters } from './platforms/index.js'
 import { boundedFetch } from './platforms/media.js'
 import { imViewChoices } from './view-choices.js'
+import { classifySource, messageText, needsSteve, quietKeyIds } from './quiet.js'
 import { imViewFormText, isLegacyImViewFormAnswer, parseImViewForm } from './view-form.js'
 import { optionDescriptions, viewImText } from './view-text.js'
 
@@ -4831,10 +4832,63 @@ export function install(rt) {
   // (`resumed`) cannot tell, and counts as a peer's.
   const continues = source => (source.role === 'handoff' && source.resume === true)
     || (source.role === 'resume' && source.resumed !== true)
+  // Per Session, a turn that only quiet API orders started: its text is held, and
+  // goes out after all if anything else joins, it fails, or it needs the user.
+  const quiet = new Map()
+  const relay = (sessionId, botId, shown) => {
+    mirror(botId, shown, mode => mode === 'all', sessionId)
+    const held = bookends.get(sessionId)
+    if (held === undefined) bookends.set(sessionId, { botId, sessionId, first: shown })
+    else held.last = shown
+  }
+  const releaseQuiet = (sessionId) => {
+    const turn = quiet.get(sessionId)
+    if (turn === undefined) return
+    for (const { botId, shown } of turn.held.splice(0)) relay(sessionId, botId, shown)
+  }
+  const hearQuiet = (sessionId, data) => {
+    const source = data?.source
+    if (isContextOnlySource(source) || isHookContext(source)) return
+    const turn = quiet.get(sessionId) ?? { loud: false, held: [] }
+    quiet.set(sessionId, turn)
+    if (turn.loud) return
+    let verdict
+    try {
+      verdict = classifySource(source, messageText(data?.content), quietKeyIds(rt.home))
+    } catch (error) {
+      rt.warn('ds-bot: im could not judge a message, so its answer is sent: %s', failMessage(error))
+    }
+    if (verdict !== 'quiet') {
+      turn.loud = true
+      releaseQuiet(sessionId)
+    }
+  }
+  const endQuiet = (sessionId, reason) => {
+    const turn = quiet.get(sessionId)
+    if (turn === undefined) return
+    if (turn.held.length > 0) {
+      if (reason?.kind !== 'completed' || turn.held.some(item => needsSteve(item.raw))) releaseQuiet(sessionId)
+      else {
+        const { botId } = turn.held[0]
+        for (const conn of Object.values(connections())) {
+          if (!runners.has(conn.id)) continue
+          for (const { chatKey } of listeners(conn, { botId }, originKeyOn(conn, sessionId))) {
+            noteDelivery(conn.id, chatKey, { text: turn.held.map(item => item.shown).join(' ') }, 'not mirrored: started by an API order')
+          }
+        }
+      }
+    }
+    quiet.delete(sessionId)
+  }
   const fromPeer = source => source?.kind === 'schedule'
     || (source?.kind === SOURCE_KIND && !continues(source))
   ctx.on('session/event', (session, event) => {
-    if (event.type === 'turn/start') turnFor.delete(session.id)
+    if (event.type === 'turn/start') {
+      turnFor.delete(session.id)
+      // A turn that never ended sends what it held.
+      releaseQuiet(session.id)
+      quiet.delete(session.id)
+    }
     if (event.type === 'user/message') {
       const source = event.data?.source
       if (fromUser(source)) turnFor.set(session.id, 'user')
@@ -5037,9 +5091,11 @@ export function install(rt) {
       // task reports back through its foreground chat rather than streaming raw lines to IM.
       imVia.delete(session.id)
       bookends.delete(session.id)
+      quiet.delete(session.id)
       return
     }
     if (event.type === 'turn/start') bookends.delete(session.id)
+    if (event.type === 'user/message') hearQuiet(session.id, event.data)
     for (const item of rt.displayItems(session.id, [event])) {
       if (item.kind === 'view' && item.pending === true) continue
       if (item.kind === 'view') {
@@ -5055,12 +5111,15 @@ export function install(rt) {
       if (shouldHideSilentText(item.text, liveEntry?.userInput !== true && liveEntry?.info?.kind === SOURCE_KIND)) continue
       const shown = stripInternalLines(item.text)
       if (shown === '') continue
-      mirror(botId, shown, mode => mode === 'all', session.id)
-      const held = bookends.get(session.id)
-      if (held === undefined) bookends.set(session.id, { botId, sessionId: session.id, first: shown })
-      else held.last = shown
+      const turn = quiet.get(session.id)
+      if (turn !== undefined && !turn.loud) {
+        turn.held.push({ botId, shown, raw: item.text })
+      } else {
+        relay(session.id, botId, shown)
+      }
     }
     if (event.type === 'turn/end') {
+      endQuiet(session.id, event.data?.reason)
       const held = bookends.get(session.id)
       bookends.delete(session.id)
       if (held !== undefined) sendHeld(held)
