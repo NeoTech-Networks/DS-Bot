@@ -2108,7 +2108,9 @@ export function install(rt) {
       const chat = rt.chatOf(target.id)
       const question = rt.own(state.questions, chat)
       if (question === undefined) refuse(`${target.name} has no open question.`)
-      if (rt.isApiTurn?.(sender.id) === true) refuse(apiKeepsCard)
+      // Turns are recorded by Session id, which is not the Bot id: check the calling Session
+      // and the sender's own chat.
+      if ([exec.agent?.id, rt.chatOf(sender.id)].some(session => rt.isApiTurn?.(session) === true)) refuse(apiKeepsCard)
       // [local] closeCard closes the card in the chat and the Inbox, and since 0.4.3 also
       // resolves its coordination wait; the card itself leaves state as upstream does it.
       rt.closeCard(chat, question, 'dismissed')

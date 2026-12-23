@@ -241,3 +241,22 @@ test('a card left open across a restart survives an API message', async (t) => {
   emit('writer', 'user/message', { content: text('Scout'), source: { kind: 'user' } })
   assert.equal((await questions()).writer, undefined)
 })
+
+test('a Main Bot whose turn came from the API cannot void a card, when bot ids and chat ids differ', async (t) => {
+  const bots = TEAM.bots
+  const open = { id: 'q1', callId: 'call-1', question: 'Which name?', options: [{ label: 'Scout' }], askedAt: 1 }
+  TEAM.bots = { chief: { ...bots.chief, sessionId: 'session-chief' }, writer: { ...bots.writer, sessionId: 'session-writer' } }
+  TEAM.questions = { 'session-writer': open }
+  t.after(() => { TEAM.bots = bots; TEAM.questions = {} })
+  const { emit, questions, stop } = await start()
+  t.after(stop)
+  const voidIt = () => rt.teamTools.find(d => d.name === 'void_question').execute({ bot: 'Writer' }, { agent: { id: 'session-chief' }, callId: 'call-v' })
+  emit('session-chief', 'turn/start', { turn: 1 })
+  emit('session-chief', 'user/message', { content: text('[Automation] order'), source: api })
+  await assert.rejects(async () => voidIt(), /already waiting/)
+  assert.equal((await questions())['session-writer'].id, 'q1')
+  emit('session-chief', 'turn/end', { turn: 1 })
+  emit('session-chief', 'turn/start', { turn: 2 })
+  await voidIt()
+  assert.equal((await questions())['session-writer'], undefined)
+})
