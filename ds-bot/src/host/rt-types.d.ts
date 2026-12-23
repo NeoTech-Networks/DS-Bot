@@ -790,6 +790,8 @@ export interface HostRuntime {
   isAdmittedOn: any
   /** @owner src/host/resume.js */
   isAdoptingLiveWork: any
+  /** @owner src/host/turns.js */
+  isApiTurn: any
   /** @owner src/host/store.js */
   isBotSession: any
   /** @owner src/host/plugins/index.js */

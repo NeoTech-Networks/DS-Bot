@@ -185,3 +185,78 @@ test('a card carried from an earlier segment closes as dismissed even when the n
   await ask('writer', 'call-dup')
   assert.equal(rt.state.closedCards.writer, undefined)
 })
+
+// 2026-12-23: automated orders sent through the External API closed the user's unanswered
+// cards, and the decisions were lost. Only the user closes a card.
+const api = { kind: 'user', rpcId: 'api:key1:run_1' }
+
+test('an API message leaves the open question and view cards open, and a typed answer then closes them', async (t) => {
+  const { emit, ask, questions, stop } = await start()
+  t.after(stop)
+  emit('writer', 'turn/start', { turn: 1 })
+  await ask('writer', 'call-1')
+  rt.state.views = { writer: { id: 'v1', view: {}, callId: 'call-v', askedAt: 0 } }
+  emit('writer', 'turn/end', { turn: 1 })
+  emit('writer', 'turn/start', { turn: 2 })
+  emit('writer', 'user/message', { content: text('[Automation] chase the stuck job'), source: api })
+  emit('writer', 'turn/end', { turn: 2 })
+  assert.equal((await questions()).writer.callId, 'call-1')
+  assert.equal(rt.state.views.writer.id, 'v1')
+  assert.equal(rt.state.closedCards?.writer, undefined)
+  for (const source of [{ kind: 'user', rpcId: 'im:telegram:1' }]) {
+    emit('writer', 'user/message', { content: text('Scout'), source })
+  }
+  assert.equal((await questions()).writer, undefined)
+  assert.equal(rt.state.views.writer, undefined)
+  assert.deepEqual(rt.state.closedCards.writer, { 'call-1': 'replied', 'call-v': 'replied' })
+})
+
+test('a turn started by an API message cannot replace an open card, and a later turn can', async (t) => {
+  const { emit, ask, questions, stop } = await start()
+  t.after(stop)
+  emit('writer', 'turn/start', { turn: 1 })
+  await ask('writer', 'call-1')
+  emit('writer', 'turn/end', { turn: 1 })
+  emit('writer', 'turn/start', { turn: 2 })
+  emit('writer', 'user/message', { content: text('[Automation] order'), source: api })
+  assert.match(String(await ask('writer', 'call-2')), /already waiting/)
+  assert.equal((await questions()).writer.callId, 'call-1')
+  emit('writer', 'turn/end', { turn: 2 })
+  emit('writer', 'turn/start', { turn: 3 })
+  await ask('writer', 'call-3')
+  assert.equal((await questions()).writer.callId, 'call-3')
+  assert.deepEqual(rt.state.closedCards.writer, { 'call-1': 'dismissed' })
+})
+
+test('a card left open across a restart survives an API message', async (t) => {
+  const askedAt = 1
+  const card = { id: 'q1', callId: 'call-1', question: 'Which name?', options: [{ label: 'Scout' }], askedAt }
+  TEAM.questions = { writer: card }
+  t.after(() => { TEAM.questions = {} })
+  const { emit, questions, stop } = await start()
+  t.after(stop)
+  emit('writer', 'turn/start', { turn: 1 })
+  emit('writer', 'user/message', { content: text('[Automation] order'), source: api })
+  assert.equal((await questions()).writer.id, 'q1')
+  emit('writer', 'user/message', { content: text('Scout'), source: { kind: 'user' } })
+  assert.equal((await questions()).writer, undefined)
+})
+
+test('a Main Bot whose turn came from the API cannot void a card, when bot ids and chat ids differ', async (t) => {
+  const bots = TEAM.bots
+  const open = { id: 'q1', callId: 'call-1', question: 'Which name?', options: [{ label: 'Scout' }], askedAt: 1 }
+  TEAM.bots = { chief: { ...bots.chief, sessionId: 'session-chief' }, writer: { ...bots.writer, sessionId: 'session-writer' } }
+  TEAM.questions = { 'session-writer': open }
+  t.after(() => { TEAM.bots = bots; TEAM.questions = {} })
+  const { emit, questions, stop } = await start()
+  t.after(stop)
+  const voidIt = () => rt.teamTools.find(d => d.name === 'void_question').execute({ bot: 'Writer' }, { agent: { id: 'session-chief' }, callId: 'call-v' })
+  emit('session-chief', 'turn/start', { turn: 1 })
+  emit('session-chief', 'user/message', { content: text('[Automation] order'), source: api })
+  await assert.rejects(async () => voidIt(), /already waiting/)
+  assert.equal((await questions())['session-writer'].id, 'q1')
+  emit('session-chief', 'turn/end', { turn: 1 })
+  emit('session-chief', 'turn/start', { turn: 2 })
+  await voidIt()
+  assert.equal((await questions())['session-writer'], undefined)
+})
