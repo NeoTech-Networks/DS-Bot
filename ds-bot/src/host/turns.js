@@ -3034,6 +3034,15 @@ export function install(rt) {
               ...(Number.isInteger(event.seq) ? { eventSeq: event.seq, eventSession: id } : {}),
             })
           }
+          // [2026-12-23 local] An External API message (rpcId api:) is automation, not the
+          // user: it never closes, answers or replaces a card waiting for them.
+          const fromApi = typeof source.rpcId === 'string' && source.rpcId.startsWith('api:')
+          if (!fromApi) {
+            entry.ownerSpoke = true
+            entry.apiTurn = false
+          } else if (entry.ownerSpoke !== true) {
+            entry.apiTurn = true
+          }
           const own = rt.chatOwners.get(id)
           if (own !== undefined && !rt.taskOwners?.has(id)) {
             entry.userInput = true
@@ -3049,13 +3058,13 @@ export function install(rt) {
           const sentAfter = card => !(typeof card?.askedAt === 'number' && sentAt < card.askedAt)
           let dropped = false
           const question = state.questions[id]
-          if (question !== undefined && sentAfter(question)) {
+          if (!fromApi && question !== undefined && sentAfter(question)) {
             rt.closeCard(id, question, 'replied', { session, source, ownerComposer })
             delete state.questions[id]
             dropped = true
           }
           const view = state.views?.[id]
-          if (view !== undefined && sentAfter(view)) {
+          if (!fromApi && view !== undefined && sentAfter(view)) {
             rt.closeCard(id, view, 'replied', { session, source, ownerComposer })
             delete state.views[id]
             dropped = true
@@ -3134,6 +3143,8 @@ export function install(rt) {
         break
       }
       case 'turn/end': {
+        entry.apiTurn = false
+        entry.ownerSpoke = false
         entry.quietHandoffPending = false
         setActivity(id, undefined)
         const cut = entry.cut
@@ -3862,5 +3873,5 @@ export function install(rt) {
 
   const callSeq = (sessionId, callId) => live.get(sessionId)?.calls?.get(callId)?.seq
 
-  Object.assign(rt, { live, liveOf, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, unblockBots, dismissBlocked, resumeBot, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
+  Object.assign(rt, { live, liveOf, isApiTurn: id => live.get(id)?.apiTurn === true, latestTurnOf: id => latestTurns.get(id), hasPendingHandback, roomWaiters, roomProgress, roomInbox, activityView, workView, agentWorkView, roomWorkView, turnsView, steeredView, callDetail, callSeq, doingOf, noteLocalAgentEvent, stopRoomTurn, stopChat, stopAgent, stopSubagent, releaseBot, forgetSessionTurn, unblockBots, dismissBlocked, resumeBot, markSteerCut, clearActivity: id => setActivity(id, undefined), hasSubagents, subagentsForWork, descendantSubagentIds, stopSubagents, suppressToolJobs, stopSessionJobs, adoptLiveTurnMaps, isHiddenBotWorkTurn, checkRunawayBeforeStep, carryRunawayGuard, clearRunawayGuard })
 }

@@ -181,6 +181,9 @@ export function toolSchemasByName(ctx, agent, names) {
   }
   return projected
 }
+// [2026-12-23 local] What a turn started by an External API message gets when it would
+// replace or void a card the user has not answered.
+const apiKeepsCard = 'A card is already waiting for the user, and a message sent through the API never closes or replaces it. Leave it open; report this in text and raise it after the user answers.'
 const BLOCKING_QUESTION_TOOL = 'ask_user_question'
 const GOAL_TOOLS = ['create_goal', 'update_goal', 'get_goal']
 const DELEGATION_TOOLS = ['subagent', 'subagent_fork', 'subagent_codex', 'subagent_claude_code', 'list_subagent_models', 'send_message', 'interrupt_agent', 'list_agents', 'workflow', 'ralph', 'spawn_teammate', 'wait_agent', 'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update']
@@ -2028,6 +2031,7 @@ export function install(rt) {
       if (!judged.allowed) return judged.text
       const prevQuestion = rt.own(state.questions, id)
       if (prevQuestion !== undefined && ((prevQuestion.callSessionId ?? id) !== id || prevQuestion.callId !== exec.callId)) {
+        if (rt.isApiTurn?.(id) === true) return apiKeepsCard
         rt.closeCard(id, prevQuestion, 'dismissed')
       }
       const card = {
@@ -2104,6 +2108,7 @@ export function install(rt) {
       const chat = rt.chatOf(target.id)
       const question = rt.own(state.questions, chat)
       if (question === undefined) refuse(`${target.name} has no open question.`)
+      if (rt.isApiTurn?.(sender.id) === true) refuse(apiKeepsCard)
       // [local] closeCard closes the card in the chat and the Inbox, and since 0.4.3 also
       // resolves its coordination wait; the card itself leaves state as upstream does it.
       rt.closeCard(chat, question, 'dismissed')
@@ -2200,6 +2205,7 @@ Reason: ${why}` : ''}`
       const imOrigin = rt.captureImOrigin?.(owner === undefined ? id : rt.roomOf(owner.roomId)?.sessionId ?? owner.roomId)
       const prevView = rt.own(state.views, id)
       if (prevView !== undefined && ((prevView.callSessionId ?? id) !== id || prevView.callId !== exec.callId)) {
+        if (rt.isApiTurn?.(id) === true) return apiKeepsCard
         rt.closeCard(id, prevView, 'dismissed')
       }
       const callSeq = exec.callId ? rt.callSeq?.(id, exec.callId) : undefined

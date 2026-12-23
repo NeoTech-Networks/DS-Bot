@@ -858,25 +858,21 @@ test('waiting_human loop: approval scope enforcement, question response, and sec
   assert.equal(stillWaiting.status, 'waiting_human')
   assert.equal(stillWaiting.output.text, '')
 
-  assert.equal((await respond(runQ, { answer: 'Yes' })).status, 400)
+  // A question card is answered by the user only, never through the API.
   const question = h.rt.state.questions[runQ.pendingAction.sessionId]
   h.rt.state.questions[runQ.pendingAction.sessionId] = { ...question, id: 'replacement' }
   assert.equal((await respond(runQ, { actionId: runQ.pendingAction.actionId, answer: 'Yes' })).status, 409)
   h.rt.state.questions[runQ.pendingAction.sessionId] = question
-  for (const answer of [null, 42, {}, { custom: {} }, { selected: [123] }, { selected: ['Unknown'] }, { selected: ['Yes', 'No'] }, { selected: ['Yes'], extra: true }, 'Unlisted']) {
-    assert.equal((await respond(runQ, { actionId: runQ.pendingAction.actionId, answer })).status, 400)
+  for (const token of [msgOnlyToken, approveToken]) {
+    const refused = await fetch(`${view.baseUrl}/v1/runs/${runQ.runId}/respond`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ actionId: runQ.pendingAction.actionId, answer: 'Yes' }),
+    })
+    assert.equal(refused.status, 403)
   }
-
-  const ansQ = await fetch(`${view.baseUrl}/v1/runs/${runQ.runId}/respond`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${msgOnlyToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ actionId: runQ.pendingAction.actionId, answer: 'Yes' }),
-  })
-  assert.equal(ansQ.status, 200)
-  await new Promise(resolve => setTimeout(resolve, 40))
-  const doneQ = await fetch(`${view.baseUrl}/v1/runs/${runQ.runId}`, { headers: { Authorization: `Bearer ${msgOnlyToken}` } }).then(r => r.json())
-  assert.equal(doneQ.status, 'completed')
-  assert.equal(doneQ.output.text, 'Continued after human input.')
+  assert.equal(h.rt.state.questions[runQ.pendingAction.sessionId]?.id, 'q_1')
+  delete h.rt.state.questions[runQ.pendingAction.sessionId]
 
   for (const text of ['privacy-outbound', 'privacy-reworded', 'need-view']) {
     const response = await fetch(`${view.baseUrl}/v1/bots/b1/messages`, {
@@ -885,11 +881,12 @@ test('waiting_human loop: approval scope enforcement, question response, and sec
     })
     const run = await response.json()
     assert.equal(response.status, 202)
-    assert.equal((await respond(run, {})).status, 400)
     if (text === 'need-view') {
+      assert.equal((await respond(run, { actionId: run.pendingAction.actionId })).status, 403)
+      assert.ok(h.rt.state.views[run.pendingAction.sessionId])
       delete h.rt.state.views[run.pendingAction.sessionId]
-      assert.equal((await respond(run, { actionId: run.pendingAction.actionId })).status, 409)
     } else {
+      assert.equal((await respond(run, {})).status, 400)
       assert.equal(run.pendingAction.canRespondViaApi, false)
       assert.equal((await respond(run, { actionId: run.pendingAction.actionId, choice: 'allow' })).status, 403)
       assert.equal('privacy' in h.rt.approvalsView()[0], false)
