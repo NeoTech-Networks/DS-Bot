@@ -244,6 +244,9 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on session/event',
     'on goal/activation-changed',
     'effect ds-bot: session controls',
+    // card-nudge.js: a manager's ask comes with a card.
+    'on session/event',
+    'on agent/turn-stopping',
     'on agent/status',
     'on agent/disposed',
     'on session/event',
