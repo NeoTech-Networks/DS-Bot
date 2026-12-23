@@ -4849,7 +4849,10 @@ export function install(rt) {
   const hearQuiet = (sessionId, data) => {
     const source = data?.source
     if (isContextOnlySource(source) || isHookContext(source)) return
-    const turn = quiet.get(sessionId) ?? { loud: false, held: [] }
+    const turn = quiet.get(sessionId) ?? { loud: false, held: [], jobs: new Set() }
+    // The notice of a job this turn started itself is its own work coming back.
+    const notice = noticeIdentity(data)
+    if (quiet.has(sessionId) && turn.jobs.has(`${notice.kind}:${notice.id}`)) return
     quiet.set(sessionId, turn)
     if (turn.loud) return
     let verdict
@@ -5096,6 +5099,8 @@ export function install(rt) {
     }
     if (event.type === 'turn/start') bookends.delete(session.id)
     if (event.type === 'user/message') hearQuiet(session.id, event.data)
+    if (event.type === 'job/registered' && event.data?.owner === session.id) quiet.get(session.id)?.jobs.add(`job:${event.data.jobId}`)
+    if (event.type === 'subagent/catalog') quiet.get(session.id)?.jobs.add(`child:${event.data?.childId}`)
     for (const item of rt.displayItems(session.id, [event])) {
       if (item.kind === 'view' && item.pending === true) continue
       if (item.kind === 'view') {
